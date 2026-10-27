@@ -130,6 +130,17 @@ test("Phase 16 SaaS lifecycle, limits, isolation, and recovery", async ({
   };
   expect(school.temporary_password).toBeTruthy();
 
+  // New schools require explicit platform activation before device lifecycle tests.
+  const initialFeatures = await platform.get(`/api/v1/platform/schools/${school.id}/features/`);
+  expect(initialFeatures.status()).toBe(200);
+  expect((await initialFeatures.json()).features.BIOMETRIC_DEVICES).toBe(false);
+  const enabledDevices = await patch(platform, `/platform/schools/${school.id}/features/`, {
+    feature: "BIOMETRIC_DEVICES",
+    enabled: true,
+  });
+  expect(enabledDevices.status()).toBe(200);
+  expect((await enabledDevices.json()).features.BIOMETRIC_DEVICES).toBe(true);
+
   djangoShell(`
 from datetime import date
 from academics.models import AcademicYear, AcademicYearStatus
@@ -147,6 +158,7 @@ Student.objects.create(school=school, national_id_encrypted='phase16-e2e', natio
   );
   const passwordChange = await post(manager, "/auth/change-initial-password/", {
     current_password: school.temporary_password,
+    email: `phase16-${unique}@school.invalid`,
     new_password: `Phase16-${unique}!Safe`,
     confirm_password: `Phase16-${unique}!Safe`,
   });
@@ -227,7 +239,8 @@ call_command('process_subscription_transitions')
   });
   await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
   await page.getByRole("button", { name: "اعتماد الاستيراد" }).click();
-  await expect(page.getByText(/تجاوز عدد الطلاب حد الباقة/)).toBeVisible();
+  // Commit is queued in Celery; the immediate 202 is not its final rejection.
+  await expect(page.getByText(/تجاوز عدد الطلاب حد الباقة/)).toBeVisible({ timeout: 30_000 });
 
   const upgraded = await post(
     platform,

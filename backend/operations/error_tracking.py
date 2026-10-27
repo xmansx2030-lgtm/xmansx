@@ -19,6 +19,9 @@ _SENSITIVE_KEYS = {
     "national_id",
     "bridge_secret",
     "device_secret",
+    "email",
+    "manager_email",
+    "recipient",
 }
 
 _PARENT_SENSITIVE_KEYS = {
@@ -27,6 +30,10 @@ _PARENT_SENSITIVE_KEYS = {
     "guardian_name", "verification_note", "resolution_verification_note", "applicant_note",
     "decision_note", "decision_reason", "resolution_reason", "notes", "body",
     "new_password", "confirm_password", "current_password",
+    "account_password_fingerprint", "account_mobile_fingerprint", "source_mobile_hash",
+    "note_encrypted", "reference_id", "note", "reason",
+    "email", "email_encrypted", "email_hash", "pending_email", "recipient", "html", "text",
+    "resend_api_key", "api_key", "recovery_url", "verification_url", "token_hash",
 }
 _PARENT_BEARER_FRAGMENT = re.compile(
     r"#(?:token|receipt_token|activation_token)=[^\s\"'<>]+", re.IGNORECASE
@@ -44,7 +51,14 @@ def _event_frames(event):
 def _parent_context(event, frames):
     request_data = event.get("request")
     request_url = (request_data.get("url") or "") if isinstance(request_data, dict) else ""
-    if urlsplit(request_url).path.startswith(("/api/v1/parent/", "/api/v1/staff/parents/")):
+    if urlsplit(request_url).path.startswith(
+        (
+            "/api/v1/parent/", "/api/v1/staff/parents/",
+            "/api/v1/identity-review/parent-recovery/", "/api/v1/auth/parent-password-recovery/",
+            "/api/v1/auth/register-school/", "/api/v1/auth/change-initial-password/",
+            "/api/v1/auth/change-password/",
+        )
+    ):
         return True
     for frame in frames:
         module = frame.get("module") or ""

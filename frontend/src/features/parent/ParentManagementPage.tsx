@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CounselorFamilyCases } from "@/features/parent/CounselorFamilyCases";
+import { PublicationEditor } from "@/features/parent/PublicationEditor";
 import { HeartHandshake } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Alert } from "@/components/Alert";
 import { Badge } from "@/components/Badge";
 import { Button } from "@/components/Button";
@@ -14,6 +17,7 @@ import { PageSkeleton } from "@/components/Skeleton";
 import { TextField } from "@/components/TextField";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import { toCanonicalMobile } from "@/features/auth/mobile";
+import { REASON_LABELS } from "@/features/excuses/api";
 import {
   blockRecipient,
   decideFamilyRequest,
@@ -26,14 +30,12 @@ import {
   getRegistrations,
   getStaffRelations,
   getStaffRequests,
-  getStaffPublications,
+  getStaffRequest,
   getStaffAcknowledgements,
-  publishFamilyContent,
   reissueActivation,
   requestGlobalMobileChange,
   resolveContactReview,
   resolveRecipientBlock,
-  revokeFamilyPublication,
   staffAttachmentDownloadUrl,
   updateParentContact,
   type FamilyRequest,
@@ -45,6 +47,7 @@ import {
   ActivationDeliveryResult,
 } from "@/features/parent/ActivationDelivery";
 import { ParentSettingsTab } from "@/features/parent/ParentSettingsTab";
+import { FamilyInvitationsTab } from "@/features/parent/FamilyInvitationsTab";
 import {
   dateTime,
   fieldGrid,
@@ -54,6 +57,7 @@ import {
 } from "@/features/parent/shared";
 
 type Tab =
+  | "families"
   | "registrations"
   | "relations"
   | "requests"
@@ -62,6 +66,7 @@ type Tab =
   | "publications"
   | "settings";
 const tabLabels: Record<Tab, string> = {
+  families: "الأسر والدعوات",
   registrations: "طلبات التسجيل",
   relations: "العلاقات",
   requests: "طلبات الأسرة",
@@ -76,7 +81,11 @@ export function ParentManagementPage() {
     me.data?.roles.some((role) =>
       ["SCHOOL_MANAGER", "VICE_PRINCIPAL"].includes(role),
     ) ?? false;
-  const [selected, setSelected] = useState<Tab>("registrations");
+  const [params, setParams] = useSearchParams();
+  const requestedTab = params.get("tab");
+  const selected: Tab = requestedTab && Object.hasOwn(tabLabels, requestedTab)
+    ? requestedTab as Tab
+    : "registrations";
   const tab = administrator ? selected : "publications";
   const available = administrator
     ? (Object.keys(tabLabels) as Tab[])
@@ -103,19 +112,23 @@ export function ParentManagementPage() {
             variant={tab === item ? "primary" : "ghost"}
             className="shrink-0"
             aria-pressed={tab === item}
-            onClick={() => setSelected(item)}
+            onClick={() => setParams({ tab: item })}
           >
             {tabLabels[item]}
           </Button>
         ))}
       </nav>
       {tab === "registrations" && <Registrations />}
+      {tab === "families" && <FamilyInvitationsTab />}
       {tab === "relations" && <Relations />}
       {tab === "requests" && <StaffRequests />}
       {tab === "contacts" && <Contacts />}
       {tab === "acknowledgements" && <Acknowledgements />}
       {tab === "publications" && (
-        <PublicationEditor counselorOnly={!administrator} />
+        <>
+          {!administrator && <CounselorFamilyCases />}
+          <PublicationEditor counselorOnly={!administrator} canPublish={administrator} />
+        </>
       )}
       {tab === "settings" && <ParentSettingsTab />}
     </div>
@@ -197,7 +210,7 @@ function Acknowledgements() {
 function ActivationReissue() {
   const [id, setId] = useState("");
   const [proof, setProof] = useState("");
-  const [delivery, setDelivery] = useState<"SMS" | "MANUAL">("SMS");
+  const [delivery, setDelivery] = useState<"EMAIL" | "SMS" | "MANUAL">("EMAIL");
   const action = useMutation({
     mutationFn: () => reissueActivation(Number(id), delivery, proof.trim()),
   });
@@ -228,10 +241,11 @@ function ActivationReissue() {
           label="طريقة إعادة تسليم التفعيل"
           value={delivery}
           onChange={(event) =>
-            setDelivery(event.target.value as "SMS" | "MANUAL")
+            setDelivery(event.target.value as "EMAIL" | "SMS" | "MANUAL")
           }
-        >
-          <option value="SMS">SMS عبر تكامل المدرسة</option>
+                >
+                  <option value="EMAIL">البريد الإلكتروني — التفعيل وتوثيق البريد</option>
+                  <option value="SMS">SMS عبر تكامل المدرسة (مسار سابق)</option>
           <option value="MANUAL">تسليم موثق بعد التحقق الحضوري</option>
         </SelectField>
         <TextareaField
@@ -354,7 +368,7 @@ function RegistrationReview({
   const [verification, setVerification] = useState("");
   const [reason, setReason] = useState("");
   const [bound, setBound] = useState(true);
-  const [delivery, setDelivery] = useState<"SMS" | "MANUAL">("SMS");
+  const [delivery, setDelivery] = useState<"EMAIL" | "SMS" | "MANUAL">("EMAIL");
   const [error, setError] = useState("");
   const detail = useQuery({
     queryKey: [...key, id],
@@ -378,6 +392,10 @@ function RegistrationReview({
     setError("");
     if (decision === "APPROVE" && (!student || !verification.trim())) {
       setError("اختر الطالب المحدد وسجل التحقق من هوية مقدم الطلب وصفته.");
+      return;
+    }
+    if (decision === "APPROVE" && verification.trim().length < 10) {
+      setError("دوّن طريقة التحقق من الهوية والصفة بما لا يقل عن 10 أحرف.");
       return;
     }
     if (decision !== "APPROVE" && !reason.trim()) {
@@ -448,6 +466,7 @@ function RegistrationReview({
           </SelectField>
           <TextareaField
             label="توثيق التحقق من الهوية والصفة"
+            description="دوّن طريقة التحقق الفعلية من هوية مقدم الطلب وصفته، بما لا يقل عن 10 أحرف."
             required={decision === "APPROVE"}
             value={verification}
             onChange={(event) => setVerification(event.target.value)}
@@ -474,10 +493,11 @@ function RegistrationReview({
                 label="تسليم التفعيل"
                 value={delivery}
                 onChange={(event) =>
-                  setDelivery(event.target.value as "SMS" | "MANUAL")
+                  setDelivery(event.target.value as "EMAIL" | "SMS" | "MANUAL")
                 }
               >
-                <option value="SMS">SMS عبر تكامل المدرسة</option>
+                <option value="EMAIL">البريد الإلكتروني — التفعيل وتوثيق البريد</option>
+          <option value="SMS">SMS عبر تكامل المدرسة (مسار سابق)</option>
                 <option value="MANUAL">تسليم موثق بعد التحقق الحضوري</option>
               </SelectField>
             </>
@@ -670,7 +690,17 @@ function RelationDecision({
 function StaffRequests() {
   const key = useStaffKey("requests");
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<FamilyRequest | null>(null);
+  const [params, setParams] = useSearchParams();
+  const type = params.get("type");
+  const id = params.get("request") ?? "";
+  const selected: Pick<FamilyRequest, "type" | "id"> | null = (type === "EXCUSE" || type === "CORRECTION") && /^[1-9]\d*$/.test(id)
+    && Number.isSafeInteger(Number(id)) ? { type, id: Number(id) } : null;
+  function closeDecision() {
+    const next = new URLSearchParams(params);
+    next.delete("type");
+    next.delete("request");
+    setParams(next, { replace: true });
+  }
   const requests = useQuery({
     queryKey: [...key, page],
     queryFn: ({ signal }) => getStaffRequests(signal, page),
@@ -700,9 +730,9 @@ function StaffRequests() {
                   <Badge tone="neutral">{REQUEST_LABELS[request.status]}</Badge>
                   <Button
                     variant="secondary"
-                    onClick={() => setSelected(request)}
+                    onClick={() => setParams({ tab: "requests", type: request.type, request: String(request.id) })}
                   >
-                    مراجعة طلب الأسرة
+                    {["PENDING", "NEEDS_INFO"].includes(request.status) ? "مراجعة طلب الأسرة" : "عرض طلب الأسرة"}
                   </Button>
                 </div>
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-7">
@@ -724,7 +754,7 @@ function StaffRequests() {
         hasPrevious={!!requests.data?.previous}
       />
       {selected && (
-        <FamilyDecision request={selected} onClose={() => setSelected(null)} />
+        <FamilyDecision request={selected} onClose={closeDecision} />
       )}
     </>
   );
@@ -733,10 +763,29 @@ function FamilyDecision({
   request,
   onClose,
 }: {
-  request: FamilyRequest;
+  request: Pick<FamilyRequest, "type" | "id">;
   onClose: () => void;
 }) {
   const key = useStaffKey("requests");
+  const detail = useQuery({
+    queryKey: [...key, "detail", request.type, request.id],
+    queryFn: ({ signal }) => getStaffRequest(request.type, request.id, signal),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: "always",
+    retry: false,
+  });
+  return (
+    <Modal title={`طلب الأسرة #${request.id}`} onClose={onClose}>
+      {detail.isPending && <PageSkeleton label="جارٍ تحميل معلومات الطلب الحالية" />}
+      {detail.isError && <ErrorState error={detail.error} />}
+      {detail.isSuccess && <FamilyDecisionForm request={detail.data} />}
+    </Modal>
+  );
+}
+function FamilyDecisionForm({ request }: { request: FamilyRequest }) {
+  const key = useStaffKey("requests");
+  const me = useMe();
   const queryClient = useQueryClient();
   const [decision, setDecision] = useState("APPROVED");
   const [note, setNote] = useState("");
@@ -749,17 +798,56 @@ function FamilyDecision({
         note.trim(),
         request.type === "CORRECTION" ? request.session_updated_at : undefined,
       ),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: key });
+      void queryClient.invalidateQueries({ queryKey: schoolScopedKey(me.data?.active_school?.id ?? 0, "dashboard") });
+    },
   });
+  const canDecide = ["PENDING", "NEEDS_INFO"].includes(request.status) && !action.isSuccess;
+  const facts = [
+    ["الطالب", request.student_name || `الطالب #${request.student_id}`],
+    ["مقدم الطلب", request.requester_name || "لم يسجل الاسم"],
+    ["حالة الطلب", REQUEST_LABELS[request.status]],
+    ["وقت تقديم الطلب", dateTime(request.created_at)],
+    ["آخر تحديث للطلب", dateTime(request.updated_at)],
+    ...(request.reviewed_at ? [
+      ["صاحب القرار السابق", request.reviewer_name || "لم يسجل الاسم"],
+      ["وقت القرار السابق", dateTime(request.reviewed_at)],
+    ] : []),
+    ...(request.type === "EXCUSE" ? [["نوع العذر", REASON_LABELS[request.reason_type]]] : []),
+  ];
+  const targets = request.type === "EXCUSE" ? request.targets : [{
+    attendance_date: request.attendance_date,
+    period_sequence: request.period_sequence,
+  }];
   return (
-    <Modal title={`قرار طلب الأسرة #${request.id}`} onClose={onClose}>
       <form
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (note.trim()) action.mutate();
+          if (canDecide && note.trim()) action.mutate();
         }}
       >
+        <dl className="grid gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-2">
+          {facts.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-sm text-slate-500">{label}</dt>
+              <dd className="font-bold">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <section aria-label="التواريخ والحصص المطلوبة" className="space-y-2">
+          <h2 className="font-bold">{request.type === "EXCUSE" ? "نطاق العذر المطلوب" : "الحضور المطلوب تصحيحه"}</h2>
+          <ul className="space-y-2">
+            {targets.map((target, index) => (
+              <li key={index} className="rounded-xl border border-slate-200 p-3">
+                <time dateTime={target.attendance_date} dir="ltr">{target.attendance_date}</time>
+                {" · "}{target.period_sequence === null ? "اليوم الدراسي كاملاً" : `الحصة ${target.period_sequence}`}
+              </li>
+            ))}
+          </ul>
+        </section>
+        {request.decision_note && <Alert title="رد المدرسة المسجل">{request.decision_note}</Alert>}
         <p className="whitespace-pre-wrap text-sm leading-7">
           {request.type === "EXCUSE" ? request.notes : request.reason}
         </p>
@@ -782,8 +870,9 @@ function FamilyDecision({
         >
           {request.type === "EXCUSE"
             ? "يبقى الغياب الفعلي محفوظاً."
-            : "يسجل النظام الموظف والسبب والتاريخ في سجل التغيير."}
+            : "الموافقة تصحح الغياب إلى حاضر في الحصة المحددة فقط، إذا بقي الغياب قائماً في تحضير معتمد. يسجل النظام الموظف والسبب والتاريخ في سجل التغيير."}
         </Alert>
+        {canDecide && <>
         <SelectField
           label="قرار الطلب"
           value={decision}
@@ -800,18 +889,18 @@ function FamilyDecision({
           required
           value={note}
           onChange={(event) => setNote(event.target.value)}
-          maxLength={600}
+          maxLength={500}
         />
+        </>}
         {action.isError && <ErrorState error={action.error} />}
         {action.isSuccess ? (
           <Alert tone="success" title="تم حفظ القرار" />
-        ) : (
+        ) : canDecide ? (
           <Button type="submit" loading={action.isPending}>
             حفظ قرار الطلب
           </Button>
-        )}
+        ) : <Alert title="طلب منتهٍ — للاطلاع فقط">لا يمكن إصدار قرار جديد لهذا الطلب.</Alert>}
       </form>
-    </Modal>
   );
 }
 function Contacts() {
@@ -1169,211 +1258,5 @@ function ContactEditor({ onSaved }: { onSaved: () => void }) {
         </Button>
       </form>
     </details>
-  );
-}
-function PublicationEditor({ counselorOnly }: { counselorOnly: boolean }) {
-  const key = useStaffKey("publications");
-  const queryClient = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [student, setStudent] = useState("");
-  const [caseId, setCaseId] = useState("");
-  const [document, setDocument] = useState("");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [required, setRequired] = useState("");
-  const [due, setDue] = useState("");
-  const [error, setError] = useState("");
-  const [revokeId, setRevokeId] = useState<number | null>(null);
-  const [revokeReason, setRevokeReason] = useState("");
-  const publications = useQuery({
-    queryKey: [...key, page],
-    queryFn: ({ signal }) => getStaffPublications(signal, page),
-  });
-  const publish = useMutation({
-    mutationFn: () =>
-      publishFamilyContent({
-        student_id: Number(student),
-        title: title.trim(),
-        body: body.trim(),
-        required_action: required.trim(),
-        ...(caseId ? { case_id: Number(caseId) } : {}),
-        ...(document ? { document_id: Number(document) } : {}),
-        ...(due ? { due_at: `${due}T23:59:00+03:00` } : {}),
-      }),
-    onSuccess: () => {
-      setTitle("");
-      setBody("");
-      setRequired("");
-      void queryClient.invalidateQueries({ queryKey: key });
-    },
-  });
-  const revoke = useMutation({
-    mutationFn: () =>
-      revokeFamilyPublication(revokeId ?? 0, revokeReason.trim()),
-    onSuccess: () => {
-      setRevokeId(null);
-      void queryClient.invalidateQueries({ queryKey: key });
-    },
-  });
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    setError("");
-    if (
-      Number(student) < 1 ||
-      !title.trim() ||
-      !body.trim() ||
-      (counselorOnly && Number(caseId) < 1)
-    ) {
-      setError(
-        "حدد الطالب واكتب المحتوى المصرح للأسرة، وحدد حالتك المسندة عند النشر بصفة المرشد.",
-      );
-      return;
-    }
-    publish.mutate();
-  }
-  return (
-    <div className="space-y-4">
-      <section className={surface}>
-        <h2 className="text-lg font-black">نشر محتوى محدد للأسرة</h2>
-        <p className="mt-2 text-sm leading-7 text-slate-600">
-          اكتب ملخصاً مصرحاً بمشاركته. راجع النص دون نسخ الملاحظات الداخلية أو
-          بيانات طلاب آخرين.
-        </p>
-        <form className="mt-5 space-y-4" onSubmit={submit} noValidate>
-          <div className={fieldGrid}>
-            <TextField
-              label="رقم سجل الطالب للنشر"
-              type="number"
-              min="1"
-              required
-              value={student}
-              onChange={(event) => setStudent(event.target.value)}
-            />
-            <TextField
-              label="رقم الحالة الإرشادية المسندة"
-              type="number"
-              min="1"
-              required={counselorOnly}
-              value={caseId}
-              onChange={(event) => setCaseId(event.target.value)}
-            />
-          </div>
-          <TextField
-            label="عنوان الرسالة للأسرة"
-            required
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            maxLength={180}
-          />
-          <TextareaField
-            label="المحتوى المصرح بنشره"
-            required
-            value={body}
-            onChange={(event) => setBody(event.target.value)}
-            maxLength={4000}
-          />
-          <TextareaField
-            label="الإجراء المطلوب من الأسرة (اختياري)"
-            value={required}
-            onChange={(event) => setRequired(event.target.value)}
-            maxLength={500}
-          />
-          <div className={fieldGrid}>
-            <TextField
-              label="موعد المتابعة المطلوب (اختياري)"
-              type="date"
-              value={due}
-              onChange={(event) => setDue(event.target.value)}
-            />
-            <TextField
-              label="رقم المستند المصرح (اختياري)"
-              type="number"
-              min="1"
-              value={document}
-              onChange={(event) => setDocument(event.target.value)}
-            />
-          </div>
-          {error && <Alert tone="danger" title={error} />}
-          {publish.isError && <ErrorState error={publish.error} />}
-          {publish.isSuccess && (
-            <Alert tone="success" title="تم نشر المحتوى داخل بوابة الأسرة" />
-          )}
-          <Button type="submit" loading={publish.isPending}>
-            نشر المحتوى للأسرة
-          </Button>
-        </form>
-      </section>
-      <section className={surface}>
-        <h2 className="text-lg font-black">المحتوى الذي يمكنك إدارته</h2>
-        {publications.isPending && <PageSkeleton />}
-        {publications.isError && <ErrorState error={publications.error} />}
-        {publications.data?.items.map((item) => (
-          <article
-            key={item.id}
-            className="mt-4 rounded-xl border border-slate-200 p-4"
-          >
-            <h3 className="font-bold">{item.title}</h3>
-            <p className="mt-2 whitespace-pre-wrap text-sm leading-7">
-              {item.body}
-            </p>
-            <p className="mt-2 text-xs text-slate-500">
-              {dateTime(item.published_at)}
-            </p>
-            <details className="mt-3 rounded-xl bg-slate-50 p-3">
-              <summary className="min-h-11 cursor-pointer text-sm font-bold">
-                تأكيدات الاطلاع: {item.ack_count ?? 0}
-              </summary>
-              {!!item.acknowledgements?.length && (
-                <ul className="mt-2 space-y-2 text-xs">
-                  {item.acknowledgements.map((ack) => (
-                    <li key={`${ack.relation_id}-${ack.acknowledged_at}`}>
-                      {ack.parent_name} · {dateTime(ack.acknowledged_at)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </details>
-            <Button
-              className="mt-3"
-              variant="secondary"
-              onClick={() => {
-                setRevokeId(item.id);
-                setRevokeReason("");
-              }}
-            >
-              سحب المحتوى المنشور
-            </Button>
-          </article>
-        ))}
-        <Pagination
-          page={page}
-          onChange={setPage}
-          hasNext={!!publications.data?.next}
-          hasPrevious={!!publications.data?.previous}
-        />
-      </section>
-      {revokeId && (
-        <Modal title="سحب محتوى منشور" onClose={() => setRevokeId(null)}>
-          <form
-            className="space-y-4"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (revokeReason.trim()) revoke.mutate();
-            }}
-          >
-            <TextareaField
-              label="سبب سحب المحتوى"
-              required
-              value={revokeReason}
-              onChange={(event) => setRevokeReason(event.target.value)}
-            />
-            {revoke.isError && <ErrorState error={revoke.error} />}
-            <Button type="submit" variant="danger" loading={revoke.isPending}>
-              سحب المحتوى
-            </Button>
-          </form>
-        </Modal>
-      )}
-    </div>
   );
 }

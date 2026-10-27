@@ -10,6 +10,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 
 from accounts.models import User
 from audit.services import record_event
@@ -30,6 +31,7 @@ from parents.security import contact_hash, decrypt_value, encrypt_value, mobile_
 from schools.models import School, SchoolStatus
 from students.models import Student
 from subscriptions.access import FULL, get_school_access_mode
+from subscriptions.entitlements import require_feature
 
 GENERIC_RECEIPT = "تم استلام طلبك، وستقوم المدرسة بمراجعته."
 
@@ -37,7 +39,10 @@ GENERIC_RECEIPT = "تم استلام طلبك، وستقوم المدرسة بم
 @contextmanager
 def bearer_context(kind: str, digest: str):
     # Names are constants selected by code, never SQL supplied by the caller.
-    names = {"activation": "app.parent_activation_hash", "receipt": "app.parent_receipt_hash"}
+    names = {
+        "activation": "app.parent_activation_hash", "receipt": "app.parent_receipt_hash",
+        "family": "app.parent_family_invitation_hash",
+    }
     name = names[kind]
     with connection.cursor() as cursor:
         cursor.execute("SELECT current_setting(%s, true)", [name])
@@ -76,12 +81,20 @@ def registration_config(token):
         school = School.objects.filter(id=item["school_id"], status=SchoolStatus.ACTIVE).first()
         if school is None or get_school_access_mode(school) != FULL:
             raise ApiError("REGISTRATION_UNAVAILABLE", "التسجيل غير متاح حالياً.", status_code=404)
+        require_feature(school, "PARENT_PORTAL")
         return school
 
 
 def submit_registration(*, school, data, user=None, request=None):
+    require_feature(school, "PARENT_PORTAL")
     from accounts.mobile import mask_mobile
+    from parents.email_recovery_services import (
+        mask_recovery_email,
+        normalize_email,
+        recovery_email_hash,
+    )
 
+    email = normalize_email(data.get("email", ""))
     receipt = secrets.token_urlsafe(32)
     with tenant_context(school_id=school.id), transaction.atomic():
         lock_parent_school(school.id)
@@ -94,6 +107,9 @@ def submit_registration(*, school, data, user=None, request=None):
                     mobile_encrypted=encrypt_value(data["mobile"]),
                     mobile_hash=mobile_hash(data["mobile"]),
                     mobile_masked=mask_mobile(data["mobile"]),
+                    email_encrypted=encrypt_value(email),
+                    email_hash=recovery_email_hash(email),
+                    email_masked=mask_recovery_email(email),
                     identifier_encrypted=encrypt_value(data["student_identifier"]),
                     identifier_hash=national_id_lookup_hash(data["student_identifier"]),
                     relationship_type=data["relationship_type"],
@@ -130,6 +146,7 @@ def receipt_status(receipt: str, *, applicant_note=None):
     with tenant_context(school_id=index["school_id"]), transaction.atomic():
         lock_parent_school(index["school_id"])
         item = GuardianRegistrationRequest.objects.select_for_update().get(id=index["id"])
+        require_feature(item.school, "PARENT_PORTAL")
         if applicant_note and item.status == RegistrationStatus.NEEDS_INFO:
             item.applicant_note = applicant_note
             item.status = RegistrationStatus.PENDING
@@ -142,6 +159,7 @@ def registration_payload(item):
         "id": item.id,
         "name": item.name,
         "mobile_masked": item.mobile_masked,
+        "email_masked": item.email_masked,
         "relationship_type": item.relationship_type,
         "status": item.status,
         "student_id": item.student_id,
@@ -225,6 +243,7 @@ def _require_staff(school, membership):
 
 def decide_registration(*, school, membership, request_id, data, request=None):
     _require_staff(school, membership)
+    require_feature(school, "PARENT_PORTAL")
     raw_token = None
     with transaction.atomic():
         lock_parent_school(school.id)
@@ -287,9 +306,21 @@ def decide_registration(*, school, membership, request_id, data, request=None):
                 token_hash=token_hash(raw_token),
                 contact_revision=student.guardian_contact_revision,
                 expires_at=timezone.now()
-                + timedelta(seconds=settings.PARENT_ACTIVATION_TTL_SECONDS),
+                + timedelta(seconds=(
+                    min(
+                        settings.PARENT_ACTIVATION_TTL_SECONDS,
+                        settings.PARENT_RECOVERY_VERIFY_TTL_SECONDS,
+                    )
+                    if data["delivery"] == "EMAIL" else settings.PARENT_ACTIVATION_TTL_SECONDS
+                )),
                 delivery_status="MANUAL" if data["delivery"] == "MANUAL" else "PENDING",
+                delivery_channel=data["delivery"],
+                email_hash=item.email_hash if data["delivery"] == "EMAIL" else "",
             )
+            if data["delivery"] == "EMAIL":
+                from parents.activation_email import queue_activation_email
+
+                queue_activation_email(activation)
         else:
             if len(reason) < 3:
                 raise ApiError("REASON_REQUIRED", "أدخل سبب القرار.")
@@ -316,6 +347,8 @@ def decide_registration(*, school, membership, request_id, data, request=None):
         if data["delivery"] == "MANUAL":
             result["activation_url"] = url
             result["delivery_status"] = "MANUAL"
+        elif data["delivery"] == "EMAIL":
+            result["delivery_status"] = "PENDING"
         else:
             result["delivery_status"] = deliver_activation(
                 school=school,
@@ -450,16 +483,28 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
             request=item, used_at__isnull=True, revoked_at__isnull=True
         ).update(revoked_at=timezone.now())
         token = secrets.token_urlsafe(32)
-        delivery = data.get("delivery", "SMS")
+        delivery = data.get("delivery", "EMAIL")
         activation = GuardianActivation.objects.create(
             school=school,
             student=student,
             request=item,
             token_hash=token_hash(token),
             contact_revision=student.guardian_contact_revision,
-            expires_at=timezone.now() + timedelta(seconds=settings.PARENT_ACTIVATION_TTL_SECONDS),
+            expires_at=timezone.now() + timedelta(seconds=(
+                min(
+                    settings.PARENT_ACTIVATION_TTL_SECONDS,
+                    settings.PARENT_RECOVERY_VERIFY_TTL_SECONDS,
+                )
+                if delivery == "EMAIL" else settings.PARENT_ACTIVATION_TTL_SECONDS
+            )),
             delivery_status="MANUAL" if delivery == "MANUAL" else "PENDING",
+            delivery_channel=delivery,
+            email_hash=item.email_hash if delivery == "EMAIL" else "",
         )
+        if delivery == "EMAIL":
+            from parents.activation_email import queue_activation_email
+
+            queue_activation_email(activation)
         record_event(
             "PARENT_ACTIVATION_REISSUED",
             school=school,
@@ -473,6 +518,8 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
             "activation_url": portal_url(f"/parent/activate#token={quote(token)}"),
             "delivery_status": "MANUAL",
         }
+    if delivery == "EMAIL":
+        return {"delivery_status": "PENDING"}
     return {
         "delivery_status": deliver_activation(
             school=school, activation_id=activation.id, token=token
@@ -500,9 +547,13 @@ def activation_index(token):
     return index
 
 
-def _validate_activation(activation, item, student, school):
+def _validate_activation(
+    activation, item, student, school, *, for_delivery=False, allow_family=False,
+):
+    require_feature(school, "PARENT_PORTAL")
     if (
-        activation.used_at
+        (not allow_family and hasattr(activation, "family_child"))
+        or activation.used_at
         or activation.revoked_at
         or activation.expires_at <= timezone.now()
         or item.status != RegistrationStatus.APPROVED
@@ -511,6 +562,16 @@ def _validate_activation(activation, item, student, school):
         or (item.contact_bound and activation.contact_revision != student.guardian_contact_revision)
         or school.status != SchoolStatus.ACTIVE
         or get_school_access_mode(school) != FULL
+        or (
+            activation.delivery_channel == "EMAIL"
+            and (
+                activation.email_hash != item.email_hash
+                or not activation.email_hash
+                or activation.delivery_status not in (
+                    {"PENDING"} if for_delivery else {"SENDING", "SENT", "UNKNOWN"}
+                )
+            )
+        )
     ):
         raise ApiError(
             "ACTIVATION_INVALID", "رابط التفعيل غير صالح أو انتهت صلاحيته.", status_code=409
@@ -528,6 +589,18 @@ def inspect_activation(token, *, user=None):
         existing = User.objects.filter(
             mobile=decrypt_value(activation.request.mobile_encrypted)
         ).first()
+        needs_email_proof = False
+        if (
+            existing and activation.delivery_channel == "EMAIL"
+            and user is not None and user.is_authenticated and user.id == existing.id
+        ):
+            from parents.email_recovery_models import AccountRecoveryEmail
+            from parents.email_recovery_services import email_scope
+
+            with email_scope(user_id=existing.id):
+                needs_email_proof = not AccountRecoveryEmail.objects.filter(
+                    user_id=existing.id, verified_at__isnull=False,
+                ).exists()
         return {
             "status": "VALID",
             "school_name": activation.school.name,
@@ -535,11 +608,95 @@ def inspect_activation(token, *, user=None):
             "requires_login": bool(
                 existing and (user is None or not user.is_authenticated or user.id != existing.id)
             ),
+            "verifies_email": activation.delivery_channel == "EMAIL",
+            "requires_current_password": needs_email_proof,
         }
 
 
+def activation_account(*, item, user, new_password, confirm_password, request):
+    mobile = decrypt_value(item.mobile_encrypted)
+    existing = User.objects.select_for_update().filter(mobile=mobile).first()
+    if existing:
+        if (
+            user is None
+            or not user.is_authenticated
+            or user.id != existing.id
+            or not existing.is_active
+            or not constant_time_compare(
+                user.get_session_auth_hash(), existing.get_session_auth_hash()
+            )
+            or (
+                request is not None
+                and not constant_time_compare(
+                    request.session.get("_auth_user_hash", ""), existing.get_session_auth_hash()
+                )
+            )
+        ):
+            raise ApiError(
+                "EXISTING_ACCOUNT_LOGIN_REQUIRED",
+                "سجّل الدخول إلى حسابك الحالي لإتمام الربط.",
+                status_code=403,
+            )
+        from accounts.api.views import require_password_changed
+
+        require_password_changed(existing)
+        account = existing
+    else:
+        if not new_password or new_password != confirm_password:
+            raise ApiError("VALIDATION_ERROR", "أدخل كلمة مرور وتأكيداً مطابقاً.")
+        account = User(mobile=mobile, first_name=item.name)
+        try:
+            validate_password(new_password, user=account)
+        except ValidationError as exc:
+            raise ApiError(
+                "VALIDATION_ERROR",
+                "كلمة المرور لا تستوفي متطلبات الأمان.",
+                details={"new_password": exc.messages},
+            ) from exc
+        account.set_password(new_password)
+        try:
+            with transaction.atomic():
+                account.save()
+        except IntegrityError as exc:
+            raise ApiError(
+                "EXISTING_ACCOUNT_LOGIN_REQUIRED",
+                "سجّل الدخول إلى حسابك الحالي.",
+                status_code=409,
+            ) from exc
+    return account, existing
+
+
+def apply_activation_relation(*, account, item, activation, student):
+    relation, _ = GuardianStudentRelation.objects.select_for_update().get_or_create(
+        school=activation.school,
+        student=student,
+        user=account,
+    )
+    relation.status = RelationStatus.ACTIVE
+    relation.relationship_type = item.relationship_type
+    relation.approved_by = item.approved_by
+    relation.approved_at = item.approved_at
+    relation.approval_revision += 1
+    relation.contact_bound = item.contact_bound
+    relation.contact_revision = student.guardian_contact_revision
+    relation.approved_contact_hash = item.approved_contact_hash
+    relation.verification_note = item.verification_note
+    relation.suspended_at = None
+    relation.suspension_reason = ""
+    relation.revoked_at = None
+    relation.revoked_by = None
+    relation.save()
+    activation.used_at = timezone.now()
+    activation.activated_user = account
+    activation.save(update_fields=["used_at", "activated_user", "updated_at"])
+    item.status = RegistrationStatus.ACTIVATED
+    item.save(update_fields=["status", "updated_at"])
+    return relation
+
+
 def complete_activation(
-    *, token, user=None, new_password=None, confirm_password=None, request=None
+    *, token, user=None, new_password=None, confirm_password=None,
+    current_password=None, request=None,
 ):
     index = activation_index(token)
     with tenant_context(school_id=index["school_id"]), transaction.atomic():
@@ -554,69 +711,26 @@ def complete_activation(
             .get(id=index["id"])
         )
         _validate_activation(activation, item, student, activation.school)
-        mobile = decrypt_value(item.mobile_encrypted)
-        existing = User.objects.filter(mobile=mobile).first()
-        if existing:
-            if (
-                user is None
-                or not user.is_authenticated
-                or user.id != existing.id
-                or not existing.is_active
-            ):
-                raise ApiError(
-                    "EXISTING_ACCOUNT_LOGIN_REQUIRED",
-                    "سجّل الدخول إلى حسابك الحالي لإتمام الربط.",
-                    status_code=403,
-                )
-            from accounts.api.views import require_password_changed
-
-            require_password_changed(existing)
-            account = existing
-        else:
-            if not new_password or new_password != confirm_password:
-                raise ApiError("VALIDATION_ERROR", "أدخل كلمة مرور وتأكيداً مطابقاً.")
-            account = User(mobile=mobile, first_name=item.name)
-            try:
-                validate_password(new_password, user=account)
-            except ValidationError as exc:
-                raise ApiError(
-                    "VALIDATION_ERROR",
-                    "كلمة المرور لا تستوفي متطلبات الأمان.",
-                    details={"new_password": exc.messages},
-                ) from exc
-            account.set_password(new_password)
-            try:
-                with transaction.atomic():
-                    account.save()
-            except IntegrityError as exc:
-                raise ApiError(
-                    "EXISTING_ACCOUNT_LOGIN_REQUIRED",
-                    "سجّل الدخول إلى حسابك الحالي.",
-                    status_code=409,
-                ) from exc
-        relation, _ = GuardianStudentRelation.objects.select_for_update().get_or_create(
-            school=activation.school,
-            student=student,
-            user=account,
+        account, existing = activation_account(
+            item=item, user=user, new_password=new_password,
+            confirm_password=confirm_password, request=request,
         )
-        relation.status = RelationStatus.ACTIVE
-        relation.relationship_type = item.relationship_type
-        relation.approved_by = item.approved_by
-        relation.approved_at = item.approved_at
-        relation.approval_revision += 1
-        relation.contact_bound = item.contact_bound
-        relation.contact_revision = student.guardian_contact_revision
-        relation.approved_contact_hash = item.approved_contact_hash
-        relation.verification_note = item.verification_note
-        relation.suspended_at = None
-        relation.suspension_reason = ""
-        relation.revoked_at = None
-        relation.revoked_by = None
-        relation.save()
-        activation.used_at = timezone.now()
-        activation.save(update_fields=["used_at", "updated_at"])
-        item.status = RegistrationStatus.ACTIVATED
-        item.save(update_fields=["status", "updated_at"])
+        relation = apply_activation_relation(
+            account=account, item=item, activation=activation, student=student,
+        )
+        if activation.delivery_channel == "EMAIL":
+            from parents.activation_email import verify_activation_email
+
+            verify_activation_email(
+                account, activation, item, token, existing=existing is not None,
+                current_password=current_password,
+            )
+        elif item.email_encrypted:
+            from parents.email_recovery_services import enroll_registration_email
+
+            enroll_registration_email(
+                account, decrypt_value(item.email_encrypted), new_account=existing is None
+            )
         record_event(
             "PARENT_RELATION_ACTIVATED",
             school=activation.school,

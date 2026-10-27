@@ -92,6 +92,9 @@ export interface ExcuseRequest {
   relation_id?: number;
   student_id: number;
   student_name?: string;
+  requester_name?: string;
+  reviewed_at?: string | null;
+  reviewer_name?: string;
   status: RequestStatus;
   reason_type: ReasonType;
   notes: string;
@@ -108,6 +111,9 @@ export interface CorrectionRequest {
   relation_id?: number;
   student_id: number;
   student_name?: string;
+  requester_name?: string;
+  reviewed_at?: string | null;
+  reviewer_name?: string;
   session_id: number;
   attendance_date: string;
   period_sequence: number;
@@ -134,6 +140,14 @@ export interface ParentWarning {
 }
 export interface Publication {
   id: number;
+  student_id?: number;
+  student_name?: string;
+  case_id?: number | null;
+  revoked_at?: string | null;
+  action_count?: number;
+  completed_action_count?: number;
+  action_completed_at?: string | null;
+  action_overdue?: boolean;
   title: string;
   body: string;
   required_action: string;
@@ -180,12 +194,15 @@ export interface RegistrationMetadata {
 export interface RegistrationInput {
   name: string;
   mobile: string;
+  email: string;
   student_identifier: string;
   relationship_type: string;
 }
 export interface ActivationMetadata {
   school_name: string;
   requires_login: boolean;
+  verifies_email?: boolean;
+  requires_current_password?: boolean;
   account_exists: boolean;
   status: string;
 }
@@ -334,11 +351,13 @@ export const activateParent = (
   token: string,
   password?: string,
   confirm?: string,
+  currentPassword?: string,
 ) =>
   apiRequest<Me>("/parent/activation/", {
     method: "POST",
     body: {
       token,
+      ...(currentPassword ? { current_password: currentPassword } : {}),
       ...(password
         ? { new_password: password, confirm_password: confirm }
         : {}),
@@ -491,7 +510,7 @@ export const getRegistrationDetail = (id: number, signal?: AbortSignal) =>
   });
 export const reissueActivation = (
   id: number,
-  delivery: "SMS" | "MANUAL",
+  delivery: "EMAIL" | "SMS" | "MANUAL",
   verification_note: string,
 ) =>
   apiRequest<{
@@ -509,7 +528,7 @@ export const decideRegistration = (
     verification_note: string;
     decision_reason: string;
     contact_bound: boolean;
-    delivery: "SMS" | "MANUAL";
+    delivery: "EMAIL" | "SMS" | "MANUAL";
   },
 ) =>
   apiRequest<RegistrationDecisionResult>(
@@ -542,6 +561,11 @@ export const getStaffRequests = (signal?: AbortSignal, page = 1) =>
       corrections: CorrectionRequest[];
     }
   >(`${staffPath}/requests/${pageQuery(page)}`, { signal });
+export const getStaffRequest = (type: FamilyRequest["type"], id: number, signal?: AbortSignal) =>
+  apiRequest<FamilyRequest>(
+    `${staffPath}/${type === "EXCUSE" ? "excuses" : "corrections"}/${id}/`,
+    { signal },
+  );
 export const decideFamilyRequest = (
   type: FamilyRequest["type"],
   id: number,
@@ -565,11 +589,14 @@ export const staffAttachmentDownloadUrl = (
   attachment: number,
 ) =>
   `/api/v1${staffPath}/excuses/${request}/attachments/${attachment}/download/`;
-export const getStaffPublications = (signal?: AbortSignal, page = 1) =>
-  apiRequest<ItemPaged<Publication>>(
-    `${staffPath}/publications/${pageQuery(page)}`,
-    { signal },
+export const getStaffPublications = (signal?: AbortSignal, page = 1, caseId?: number) => {
+  const query = new URLSearchParams();
+  if (page > 1) query.set("page", String(page));
+  if (caseId) query.set("case_id", String(caseId));
+  return apiRequest<ItemPaged<Publication>>(
+    `${staffPath}/publications/${query.size ? `?${query}` : ""}`, { signal },
   );
+};
 export const getStaffAcknowledgements = (signal?: AbortSignal, page = 1) =>
   apiRequest<ItemPaged<StaffAcknowledgement>>(
     `${staffPath}/acknowledgements/${pageQuery(page)}`,

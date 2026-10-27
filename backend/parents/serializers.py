@@ -8,8 +8,25 @@ from common.security.identifiers import normalize_student_identifier
 class RegistrationSerializer(serializers.Serializer):
     name = serializers.CharField(min_length=3, max_length=150)
     mobile = serializers.CharField(max_length=24)
+    email = serializers.EmailField(
+        max_length=254,
+        write_only=True,
+        error_messages={
+            "required": "البريد الإلكتروني مطلوب.",
+            "blank": "البريد الإلكتروني مطلوب.",
+            "invalid": "صيغة البريد الإلكتروني غير صحيحة.",
+        },
+    )
     student_identifier = serializers.CharField(max_length=30, write_only=True)
     relationship_type = serializers.CharField(max_length=60, default="ولي أمر")
+
+    def validate_email(self, value):
+        from parents.email_recovery_services import normalize_email
+
+        try:
+            return normalize_email(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages[0]) from exc
 
     def validate_mobile(self, value):
         try:
@@ -29,6 +46,9 @@ class TokenSerializer(serializers.Serializer):
 
 
 class ActivationSerializer(TokenSerializer):
+    current_password = serializers.CharField(
+        max_length=128, write_only=True, required=False, trim_whitespace=False
+    )
     new_password = serializers.CharField(
         max_length=128, write_only=True, required=False, trim_whitespace=False
     )
@@ -48,7 +68,7 @@ class RegistrationDecisionSerializer(serializers.Serializer):
     verification_note = serializers.CharField(max_length=600, required=False, allow_blank=True)
     decision_reason = serializers.CharField(max_length=300, required=False, allow_blank=True)
     contact_bound = serializers.BooleanField(default=True)
-    delivery = serializers.ChoiceField(choices=["SMS", "MANUAL"], default="SMS")
+    delivery = serializers.ChoiceField(choices=["EMAIL", "SMS", "MANUAL"], default="EMAIL")
 
 
 class RelationDecisionSerializer(serializers.Serializer):
@@ -98,6 +118,8 @@ class ActivationMetadataSerializer(serializers.Serializer):
     school_name = serializers.CharField()
     account_exists = serializers.BooleanField()
     requires_login = serializers.BooleanField()
+    verifies_email = serializers.BooleanField()
+    requires_current_password = serializers.BooleanField()
 
 
 class ParentAccountSerializer(serializers.Serializer):
@@ -218,6 +240,7 @@ class ParentHistorySerializer(serializers.Serializer):
 
 
 class RegistrationRowSerializer(serializers.Serializer):
+    email_masked = serializers.CharField()
     id = serializers.IntegerField()
     name = serializers.CharField()
     mobile_masked = serializers.CharField()

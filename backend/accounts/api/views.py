@@ -9,9 +9,11 @@
 """
 
 from django.conf import settings
-from django.contrib.auth import authenticate, login, logout
-from django.db import IntegrityError
+from django.contrib.auth import HASH_SESSION_KEY, authenticate, login, logout
+from django.contrib.auth.hashers import check_password
+from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.utils.crypto import constant_time_compare
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from rest_framework import status
@@ -22,6 +24,7 @@ from rest_framework.views import APIView
 
 from accounts import rate_limit, registration_rate_limit
 from accounts.api.serializers import (
+    AccountPasswordSerializer,
     ActiveSchoolSerializer,
     LoginSerializer,
     SchoolRegistrationSerializer,
@@ -30,6 +33,7 @@ from accounts.api.serializers import (
     serialize_membership,
 )
 from accounts.mobile import mask_mobile
+from accounts.models import User
 from audit.models import AuditAction
 from audit.services import client_ip, record_event
 from common.errors import ApiError
@@ -152,6 +156,7 @@ class SchoolSelfRegistrationView(APIView):
                     school_type=data["school_type"],
                     manager_name=data["manager_name"],
                     manager_mobile=mobile,
+                    manager_email=data["manager_email"],
                     manager_password=data["password"],
                     plan_id=plan.id,
                     subscription_mode="ACTIVE" if plan.price_amount == 0 else "TRIAL",
@@ -332,7 +337,7 @@ class ChangeInitialPasswordView(APIView):
     """تغيير كلمة المرور المؤقتة — عالمي (يخص User، ليس مدرسة).
 
     ملاحظة أمنية: مدير المدرسة لا يستطيع إعادة تعيين كلمة مرور مستخدم موجود —
-    لأنها تؤثر على دخوله لكل مدارسه. لا يوجد Password Reset عام في هذه المرحلة.
+    لأنها تؤثر على دخوله لكل مدارسه. الاسترداد بالبريد مسار مستقل محدود الصلاحيات.
     """
 
     permission_classes = [IsAuthenticated]
@@ -347,7 +352,8 @@ class ChangeInitialPasswordView(APIView):
         new_password = str(request.data.get("new_password", ""))
         confirm = str(request.data.get("confirm_password", ""))
 
-        if not user.check_password(current):
+        # Preliminary UX validation must not upgrade/write a stale password hash.
+        if not check_password(current, user.password):
             raise ApiError(
                 "INVALID_CURRENT_PASSWORD", "كلمة المرور الحالية غير صحيحة.", status_code=400
             )
@@ -357,21 +363,124 @@ class ChangeInitialPasswordView(APIView):
             raise ApiError("VALIDATION_ERROR", "كلمة المرور الجديدة مطابقة للحالية.")
         _validate_new_password(user, new_password)
 
-        user.set_password(new_password)
-        user.must_change_password = False
-        user.save(update_fields=["password", "must_change_password"])
+        authenticated_password = user.password
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=user.pk)
+            if (
+                not user.is_active
+                or not constant_time_compare(user.password, authenticated_password)
+                or not constant_time_compare(
+                    user.get_session_auth_hash(), request.session.get(HASH_SESSION_KEY, "")
+                )
+            ):
+                raise ApiError(
+                    "SESSION_CREDENTIALS_CHANGED",
+                    "تغيرت بيانات الدخول؛ سجل الدخول مجدداً.",
+                    status_code=403,
+                )
+            if not user.must_change_password:
+                raise ApiError(
+                    "VALIDATION_ERROR",
+                    "لا توجد كلمة مرور مؤقتة بحاجة إلى تغيير.",
+                    status_code=409,
+                )
+            if not user.check_password(current):
+                raise ApiError("INVALID_CURRENT_PASSWORD", "كلمة المرور الحالية غير صحيحة.")
+            _validate_new_password(user, new_password)
+            from accounts.contact_email import initial_contact_email
 
-        # يحافظ على الجلسة الحالية مع تدوير آمن بعد تغيير الـ hash
+            contact_email = initial_contact_email(user, request.data)
+            user.set_password(new_password)
+            user.must_change_password = False
+            user.email = contact_email
+            user.save(update_fields=["password", "must_change_password", "email"])
+            if contact_email:
+                from subscriptions.email_services import queue_initial_manager_details
+
+                queue_initial_manager_details(user)
+                from parents.email_recovery_services import enroll_school_contact
+
+                enroll_school_contact(user)
+            record_event(AuditAction.INITIAL_PASSWORD_CHANGED, request=request, actor=user)
+
+        # يحافظ على الجلسة الحالية مع تدوير آمن بعد نجاح المعاملة.
         from django.contrib.auth import update_session_auth_hash
 
         update_session_auth_hash(request, user)
         request.session.cycle_key()
 
-        record_event(AuditAction.INITIAL_PASSWORD_CHANGED, request=request, actor=user)
         memberships = list(active_memberships_for_user(user))
         active = _resolve_active_membership(request, memberships)
         invitations = invited_memberships_for_user(user)
         return Response(build_me_payload(user, memberships, active, invitations))
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class ChangeAccountPasswordView(APIView):
+    """Self-service only: preserve the current session and global account identity."""
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = AccountPasswordSerializer
+
+    def post(self, request: Request) -> Response:
+        from django.contrib.auth import update_session_auth_hash
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError
+
+        from parents.rate_limit import consume
+
+        require_password_changed(request.user)
+        if request.user.is_platform_admin:
+            raise ApiError("FORBIDDEN", "استخدم إدارة حساب المنصة لتغيير كلمة المرور.",
+                           status_code=403)
+        # Share the bounded account quota with password changes in the parent space.
+        consume(kind="password-user", value=str(request.user.id), limit=10)
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        current, new_password = data["current_password"], data["new_password"]
+        authenticated_password = request.user.password
+        if not check_password(current, authenticated_password):
+            raise ApiError("INVALID_CURRENT_PASSWORD", "كلمة المرور الحالية غير صحيحة.")
+        if new_password != data["confirm_password"]:
+            raise ApiError("VALIDATION_ERROR", "تأكيد كلمة المرور غير مطابق.")
+        if new_password == current:
+            raise ApiError("VALIDATION_ERROR", "كلمة المرور الجديدة مطابقة للحالية.")
+        _validate_new_password(request.user, new_password)
+
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            if (
+                not user.is_active
+                or not constant_time_compare(user.password, authenticated_password)
+                or not constant_time_compare(
+                    user.get_session_auth_hash(), request.session.get(HASH_SESSION_KEY, "")
+                )
+            ):
+                raise ApiError(
+                    "SESSION_CREDENTIALS_CHANGED", "تغيرت بيانات الدخول؛ سجل الدخول مجدداً.",
+                    status_code=403,
+                )
+            require_password_changed(user)
+            if user.is_platform_admin:
+                raise ApiError("FORBIDDEN", "استخدم إدارة حساب المنصة لتغيير كلمة المرور.",
+                               status_code=403)
+            if not check_password(current, user.password):
+                raise ApiError("INVALID_CURRENT_PASSWORD", "كلمة المرور الحالية غير صحيحة.")
+            _validate_new_password(user, new_password)
+            try:
+                validate_password(new_password, user=user)
+            except ValidationError as exc:
+                raise ApiError(
+                    "VALIDATION_ERROR", "كلمة المرور لا تستوفي شروط الأمان.",
+                    details={"new_password": exc.messages},
+                ) from exc
+            user.set_password(new_password)
+            user.save(update_fields=["password", "updated_at"])
+            record_event(AuditAction.ACCOUNT_PASSWORD_CHANGED, request=request, actor=user)
+
+        update_session_auth_hash(request, user)
+        return Response({"detail": "تم تغيير كلمة المرور وإنهاء الجلسات الأخرى."})
 
 
 def _get_own_invitation(user, invitation_id: int) -> SchoolMembership:

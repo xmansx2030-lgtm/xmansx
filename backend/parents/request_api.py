@@ -1,7 +1,7 @@
 """Narrow relation-scoped family DTOs and separate school review endpoints."""
 
 from django.db import transaction
-from django.db.models import Count, Prefetch
+from django.db.models import BooleanField, Case, Count, F, Prefetch, Q, Value, When
 from django.http import FileResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -15,7 +15,7 @@ from audit.services import record_event
 from common.errors import ApiError
 from common.pagination import DefaultPagination
 from common.tenant_rls import tenant_context
-from counseling.models import CounselorCase
+from counseling.models import CaseEventType, CounselorCase
 from documents.models import GeneratedDocument
 from documents.services.generation import open_for_download
 from excuses.models import ExcuseReasonType
@@ -23,7 +23,15 @@ from memberships.api_base import SchoolScopedAPIView
 from memberships.models import SchoolRole
 from parents import request_serializers as output
 from parents import request_services as services
-from parents.access import ParentAPIView, not_found, owned_relation_index, parent_scope
+from parents.access import (
+    ParentAPIView,
+    not_found,
+    owned_relation_index,
+    parent_school_read,
+    parent_scope,
+    relation_school_groups,
+)
+from parents.counseling_integration import attach_family_action_progress, record_family_case_event
 from parents.rate_limit import consume
 from parents.request_models import (
     AttendanceCorrectionRequest,
@@ -150,6 +158,20 @@ def attachment_row(attachment):
     }
 
 
+def _reviewer_name(obj):
+    if not obj.reviewed_by_membership_id:
+        return ""
+    membership = obj.reviewed_by_membership
+    if membership is None:
+        return "موظف المدرسة"
+    profile = getattr(membership, "staff_profile", None)
+    return (
+        (profile.display_name if profile else "")
+        or membership.user.get_full_name()
+        or "موظف المدرسة"
+    )
+
+
 def excuse_row(obj, *, staff=False):
     row = {
         "id": obj.id,
@@ -168,7 +190,9 @@ def excuse_row(obj, *, staff=False):
     }
     if staff:
         row["student_name"] = obj.student.full_name
-        row["requester_name"] = obj.requester.display_name
+        row["requester_name"] = obj.requester.get_full_name() or "ولي الأمر"
+        row["reviewed_at"] = _iso(obj.reviewed_at)
+        row["reviewer_name"] = _reviewer_name(obj)
     return row
 
 
@@ -190,7 +214,9 @@ def correction_row(obj, *, staff=False):
     }
     if staff:
         row["student_name"] = obj.student.full_name
-        row["requester_name"] = obj.requester.display_name
+        row["requester_name"] = obj.requester.get_full_name() or "ولي الأمر"
+        row["reviewed_at"] = _iso(obj.reviewed_at)
+        row["reviewer_name"] = _reviewer_name(obj)
     return row
 
 
@@ -429,6 +455,25 @@ def publication_row(obj, acknowledged_at=None, *, staff=False):
         else None,
     }
     if staff:
+        progress = getattr(obj, "family_action_progress", None)
+        if progress is None:
+            attach_family_action_progress([obj], obj.school_id)
+            progress = obj.family_action_progress
+        row.update(
+            {
+                "student_name": obj.student.full_name,
+                "case_id": obj.case_id,
+                "action_count": progress.get("action_count", 0),
+                "completed_action_count": progress.get("completed_action_count", 0),
+                "action_completed_at": _iso(progress.get("action_completed_at")),
+                "action_overdue": bool(
+                    not obj.revoked_at
+                    and obj.due_at
+                    and obj.due_at < timezone.now()
+                    and progress.get("completed_action_count", 0) < progress.get("action_count", 0)
+                ),
+            }
+        )
         acknowledgements = getattr(obj, "staff_acknowledgements", None)
         if acknowledgements is None:
             acknowledgements = list(
@@ -514,6 +559,7 @@ class ParentPublicationAcknowledgeView(FamilyRequestAPIView):
                 defaults={"acknowledged_at": timezone.now()},
             )
             if created:
+                record_family_case_event(obj, CaseEventType.FAMILY_CONTENT_ACKNOWLEDGED)
                 record_event(
                     "FAMILY_PUBLICATION_ACKNOWLEDGED",
                     school=relation.school,
@@ -693,31 +739,64 @@ class ParentNotificationsView(ParentAPIView):
         limit = offset + size
         items = []
         count = 0
-        for index in owned_relation_index(request.user):
-            if relation_id is not None and index["id"] != relation_id:
-                continue
-            if index["status"] == "ACTIVE":
-                try:
-                    with parent_scope(request.user, index["id"]) as relation:
+        index = [
+            item for item in owned_relation_index(request.user)
+            if relation_id is None or item["id"] == relation_id
+        ]
+        for school_id, group in relation_school_groups(index):
+            try:
+                with parent_school_read(
+                    request.user, school_id, [item["id"] for item in group],
+                ) as scope:
+                    available = scope.current_relations()
+                    initial_active = {item["id"] for item in group if item["status"] == "ACTIVE"}
+                    for key, relation in available.items():
+                        if key not in initial_active:
+                            continue
                         services.sync_activity_notifications(relation)
-                        notices = ParentNotification.objects.filter(
-                            relation=relation, user=request.user
-                        ).order_by("-created_at", "-id")
-                        count += notices.count()
-                        items.extend(
-                            notification_row(obj, relation=relation) for obj in notices[:limit]
+                    current = scope.current_relations()
+                    current = {
+                        key: value for key, value in current.items() if key in initial_active
+                    }
+                    # Check withdrawal again in the page SQL, rather than trusting a
+                    # relation object loaded before another sibling's synchronization.
+                    active = Q(
+                        relation_id__in=current,
+                        relation__status="ACTIVE",
+                        relation__student__merged_into__isnull=True,
+                        relation__school__status="ACTIVE",
+                    ) & (
+                        Q(relation__contact_bound=False)
+                        | Q(
+                            relation__contact_revision=F(
+                                "relation__student__guardian_contact_revision"
+                            )
                         )
-                    continue
-                except ApiError as exc:
-                    if exc.status_code not in (403, 404):
-                        raise
-            # Relationship notices contain generic text only; suspended students stay hidden.
-            with tenant_context(school_id=index["school_id"], user_id=request.user.id):
-                notices = ParentNotification.objects.filter(
-                    relation_id=index["id"], user=request.user, kind="RELATION_STATUS"
-                ).order_by("-created_at", "-id")
-                count += notices.count()
-                items.extend(notification_row(obj) for obj in notices[:limit])
+                    )
+                    notices = (
+                        ParentNotification.objects.filter(
+                            relation_id__in=scope.owned_ids, user=request.user,
+                            relation__user_id=request.user.pk,
+                        )
+                        .filter(Q(kind="RELATION_STATUS") | active)
+                        .annotate(
+                            parent_relation_available=Case(
+                                When(active, then=Value(True)), default=Value(False),
+                                output_field=BooleanField(),
+                            )
+                        ).order_by("-created_at", "-id")
+                    )
+                    count += notices.count()
+                    items.extend(
+                        notification_row(
+                            obj,
+                            relation=current.get(obj.relation_id)
+                            if obj.parent_relation_available else None,
+                        ) for obj in notices[:limit]
+                    )
+            except ApiError as exc:
+                if exc.status_code not in (403, 404):
+                    raise
         return Response(_aggregate_page(request, items, count, page=page, size=size, offset=offset))
 
 
@@ -784,8 +863,13 @@ class ParentNotificationReadView(FamilyRequestAPIView):
                                 )
                         if not obj.requires_action:
                             raise ApiError("VALIDATION_ERROR", "لا يتطلب هذا التنبيه إجراءً.")
+                        first_completion = obj.action_completed_at is None
                         obj.action_completed_at = obj.action_completed_at or timezone.now()
                         obj.save(update_fields=["action_completed_at", "updated_at"])
+                        if obj.kind == "FAMILY_PUBLICATION" and first_completion:
+                            record_family_case_event(
+                                publication, CaseEventType.FAMILY_ACTION_COMPLETED
+                            )
                 else:
                     if index["status"] != "ACTIVE" and obj.kind != "RELATION_STATUS":
                         raise not_found()
@@ -825,6 +909,7 @@ class ParentNotificationCompleteView(ParentNotificationReadView):
 
 
 class StaffRequestsView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
     read_roles = write_roles = REVIEW_ROLES
 
     @extend_schema(
@@ -836,13 +921,19 @@ class StaffRequestsView(SchoolScopedAPIView):
         limit = offset + size
         excuses = (
             ParentExcuseRequest.objects.filter(school=request.school)
-            .select_related("student", "requester")
+            .select_related(
+                "student", "requester", "reviewed_by_membership__user",
+                "reviewed_by_membership__staff_profile",
+            )
             .prefetch_related("attachments")
             .order_by("-created_at", "-id")
         )
         corrections = (
             AttendanceCorrectionRequest.objects.filter(school=request.school)
-            .select_related("student", "requester", "session")
+            .select_related(
+                "student", "requester", "session", "reviewed_by_membership__user",
+                "reviewed_by_membership__staff_profile",
+            )
             .order_by("-created_at", "-id")
         )
         count = excuses.count() + corrections.count()
@@ -854,7 +945,38 @@ class StaffRequestsView(SchoolScopedAPIView):
         return Response(payload)
 
 
+class StaffExcuseDetailView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
+    read_roles = write_roles = REVIEW_ROLES
+    model = ParentExcuseRequest
+
+    @extend_schema(responses=output.StaffExcuseOutputSerializer)
+    def get(self, request, request_id):
+        queryset = self.model.objects.filter(id=request_id, school=request.school).select_related(
+            "student", "requester", "reviewed_by_membership__user",
+            "reviewed_by_membership__staff_profile",
+        )
+        if self.model is ParentExcuseRequest:
+            queryset = queryset.prefetch_related("attachments")
+        else:
+            queryset = queryset.select_related("session")
+        obj = queryset.first()
+        if obj is None:
+            raise not_found()
+        return Response(
+            excuse_row(obj, staff=True)
+            if isinstance(obj, ParentExcuseRequest)
+            else correction_row(obj, staff=True)
+        )
+
+
+@extend_schema_view(get=extend_schema(responses=output.StaffCorrectionOutputSerializer))
+class StaffCorrectionDetailView(StaffExcuseDetailView):
+    model = AttendanceCorrectionRequest
+
+
 class StaffExcuseDecisionView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
     read_roles = write_roles = REVIEW_ROLES
     model = ParentExcuseRequest
 
@@ -878,6 +1000,7 @@ class StaffCorrectionDecisionView(StaffExcuseDecisionView):
 
 
 class StaffAttachmentDownloadView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
     read_roles = write_roles = REVIEW_ROLES
 
     @extend_schema(
@@ -908,6 +1031,7 @@ class StaffAttachmentDownloadView(SchoolScopedAPIView):
 
 
 class StaffPublicationsView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
     read_roles = write_roles = (*REVIEW_ROLES, SchoolRole.COUNSELOR)
 
     @extend_schema(
@@ -917,7 +1041,7 @@ class StaffPublicationsView(SchoolScopedAPIView):
     def get(self, request):
         items = (
             FamilyPublication.objects.filter(school=request.school)
-            .select_related("document__warning")
+            .select_related("document__warning", "student")
             .annotate(ack_count=Count("acknowledgements"))
             .prefetch_related(
                 Prefetch(
@@ -937,7 +1061,18 @@ class StaffPublicationsView(SchoolScopedAPIView):
             if not case_id.isdigit() or int(case_id) < 1:
                 raise ApiError("VALIDATION_ERROR", "معرف الحالة غير صحيح.")
             items = items.filter(case_id=int(case_id))
-        return _paged(items, request, lambda obj: publication_row(obj, staff=True))
+        _pagination_window(request)
+        paginator = DefaultPagination()
+        page_items = paginator.paginate_queryset(items, request)
+        attach_family_action_progress(page_items, request.school.id)
+        return Response(
+            {
+                "count": paginator.page.paginator.count,
+                "next": paginator.get_next_link(),
+                "previous": paginator.get_previous_link(),
+                "items": [publication_row(obj, staff=True) for obj in page_items],
+            }
+        )
 
     @extend_schema(
         request=PublicationSerializer, responses={201: output.StaffPublicationOutputSerializer}
@@ -975,6 +1110,7 @@ class StaffPublicationsView(SchoolScopedAPIView):
 
 
 class StaffPublicationRevokeView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
     read_roles = write_roles = (*REVIEW_ROLES, SchoolRole.COUNSELOR)
 
     @extend_schema(request=ReasonSerializer, responses=output.StaffPublicationOutputSerializer)
@@ -990,6 +1126,7 @@ class StaffPublicationRevokeView(SchoolScopedAPIView):
 
 
 class StaffAcknowledgementsView(SchoolScopedAPIView):
+    feature_key = "PARENT_PORTAL"
     read_roles = write_roles = REVIEW_ROLES
 
     @extend_schema(

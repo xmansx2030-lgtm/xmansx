@@ -128,6 +128,7 @@ class AuditAction(models.TextChoices):
     STAFF_DELETED = "STAFF_DELETED", "حذف موظف نهائيًا"
     STAFF_PASSWORD_RESET = "STAFF_PASSWORD_RESET", "إعادة ضبط كلمة مرور معلم"
     INITIAL_PASSWORD_CHANGED = "INITIAL_PASSWORD_CHANGED", "تغيير كلمة المرور الأولية"
+    ACCOUNT_PASSWORD_CHANGED = "ACCOUNT_PASSWORD_CHANGED", "تغيير كلمة مرور الحساب"
     # المرحلة 16 — إدارة المنصة والاشتراكات (بلا أسرار ولا بيانات طلاب)
     PLATFORM_SCHOOL_CREATED = "PLATFORM_SCHOOL_CREATED", "إنشاء مدرسة من المنصة"
     PLATFORM_SCHOOL_UPDATED = "PLATFORM_SCHOOL_UPDATED", "تحديث مدرسة من المنصة"
@@ -163,6 +164,7 @@ class AuditAction(models.TextChoices):
     SUBSCRIPTION_REACTIVATED = "SUBSCRIPTION_REACTIVATED", "إعادة تفعيل اشتراك"
     SUBSCRIPTION_CANCELLED = "SUBSCRIPTION_CANCELLED", "إلغاء اشتراك"
     ENTITLEMENT_OVERRIDE_CHANGED = "ENTITLEMENT_OVERRIDE_CHANGED", "تعديل تجاوز استحقاق"
+    SCHOOL_FEATURE_ACCESS_CHANGED = "SCHOOL_FEATURE_ACCESS_CHANGED", "تعديل تفعيل ميزة مدرسة"
 
 
 class AuditLog(models.Model):

@@ -71,11 +71,15 @@ class CorrectionOutputSerializer(serializers.Serializer):
 class StaffExcuseOutputSerializer(ExcuseOutputSerializer):
     student_name = serializers.CharField()
     requester_name = serializers.CharField(allow_blank=True)
+    reviewed_at = serializers.DateTimeField(allow_null=True)
+    reviewer_name = serializers.CharField(allow_blank=True)
 
 
 class StaffCorrectionOutputSerializer(CorrectionOutputSerializer):
     student_name = serializers.CharField()
     requester_name = serializers.CharField(allow_blank=True)
+    reviewed_at = serializers.DateTimeField(allow_null=True)
+    reviewer_name = serializers.CharField(allow_blank=True)
 
 
 class DocumentOutputSerializer(serializers.Serializer):
@@ -103,6 +107,12 @@ class PublicationAcknowledgementOutputSerializer(serializers.Serializer):
 
 
 class StaffPublicationOutputSerializer(PublicationOutputSerializer):
+    student_name = serializers.CharField()
+    case_id = serializers.IntegerField(allow_null=True)
+    action_count = serializers.IntegerField()
+    completed_action_count = serializers.IntegerField()
+    action_completed_at = serializers.DateTimeField(allow_null=True)
+    action_overdue = serializers.BooleanField()
     ack_count = serializers.IntegerField()
     acknowledgements = PublicationAcknowledgementOutputSerializer(many=True)
 

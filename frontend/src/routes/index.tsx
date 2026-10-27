@@ -15,15 +15,33 @@ import { RouteErrorPage } from "@/routes/RouteErrorPage";
 import { PageSkeleton } from "@/components/Skeleton";
 import { PublicRootPage } from "@/features/public/PublicRootPage";
 import { RegisterSchoolPage } from "@/features/public/RegisterSchoolPage";
+import { FeaturePage } from "@/features/public/FeaturePage";
+import { PUBLIC_FEATURES } from "@/seo/content";
+import { SeoLayout } from "@/seo/SeoLayout";
 
 export const routes = [
   {
+    element: <SeoLayout />,
     errorElement: <RouteErrorPage />,
     hydrateFallbackElement: <div className="min-h-screen bg-slate-50 p-4 sm:p-8"><PageSkeleton label="جارٍ تحميل المنصة" /></div>,
     children: [
       { path: "/", element: <PublicRootPage /> },
+      ...PUBLIC_FEATURES.map((feature) => ({ path: feature.path, element: <FeaturePage feature={feature} /> })),
       { path: "/register", element: <RegisterSchoolPage /> },
       { path: "/login", element: <LoginPage /> },
+      { path: "*", element: <NotFoundPage /> },
+      {
+        path: "/forgot-password",
+        lazy: async () => ({ Component: (await import("@/features/parent/EmailRecoveryPages")).ForgotParentPasswordPage }),
+      },
+      {
+        path: "/reset-password",
+        lazy: async () => ({ Component: (await import("@/features/parent/EmailRecoveryPages")).ResetParentPasswordPage }),
+      },
+      {
+        path: "/parent/verify-email",
+        lazy: async () => ({ Component: (await import("@/features/parent/EmailRecoveryPages")).VerifyRecoveryEmailPage }),
+      },
       { path: "/change-password", element: <ChangeInitialPasswordPage /> },
       {
         path: "/parent/register/:schoolToken",
@@ -34,6 +52,10 @@ export const routes = [
         lazy: async () => ({ Component: (await import("@/features/parent/ActivationPage")).ActivationPage }),
       },
       {
+        path: "/parent/invitation",
+        lazy: async () => ({ Component: (await import("@/features/parent/FamilyInvitationPage")).FamilyInvitationPage }),
+      },
+      {
         path: "/qr/:token",
         lazy: async () => ({
           Component: (await import("@/features/attendance/QrScanPage")).QrScanPage,
@@ -42,6 +64,18 @@ export const routes = [
       {
         element: <RequireAuth />,
         children: [
+          {
+            path: "/account/complete-email",
+            lazy: async () => ({ Component: (await import("@/features/parent/EmailRecoveryPages")).CompleteSchoolEmailPage }),
+          },
+          {
+            path: "/account/recovery-email",
+            lazy: async () => ({ Component: (await import("@/features/parent/EmailRecoveryPages")).RecoveryEmailPage }),
+          },
+          {
+            path: "/parent/recovery-email",
+            lazy: async () => ({ Component: (await import("@/features/parent/EmailRecoveryPages")).RecoveryEmailPage }),
+          },
           {
             path: "parent",
             lazy: async () => ({ Component: (await import("@/features/parent/ParentShell")).ParentShell }),
@@ -74,6 +108,10 @@ export const routes = [
                 lazy: async () => ({ Component: (await import("@/app/AppShell")).AppShell }),
                 children: [
                   { path: "workspace", element: <HomePage /> },
+                  {
+                    path: "account",
+                    lazy: async () => ({ Component: (await import("@/features/auth/AccountPage")).AccountPage }),
+                  },
                   {
                     element: <RequireSchoolRoles allowedRoles={["SCHOOL_MANAGER", "VICE_PRINCIPAL"]} />,
                     children: [

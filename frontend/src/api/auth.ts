@@ -20,6 +20,14 @@ export function logout(): Promise<{ detail: string }> {
   return apiRequest<{ detail: string }>("/auth/logout/", { method: "POST" });
 }
 
+export async function changeAccountPassword(currentPassword: string, newPassword: string, confirmPassword: string) {
+  await ensureCsrfCookie();
+  return apiRequest<{ detail: string }>("/auth/change-password/", {
+    method: "POST",
+    body: { current_password: currentPassword, new_password: newPassword, confirm_password: confirmPassword },
+  });
+}
+
 export function getMe(signal?: AbortSignal): Promise<Me> {
   return apiRequest<Me>("/auth/me/", { signal });
 }
@@ -49,6 +57,7 @@ export function changeInitialPassword(
   currentPassword: string,
   newPassword: string,
   confirmPassword: string,
+  email?: string,
 ): Promise<Me> {
   return apiRequest<Me>("/auth/change-initial-password/", {
     method: "POST",
@@ -56,6 +65,7 @@ export function changeInitialPassword(
       current_password: currentPassword,
       new_password: newPassword,
       confirm_password: confirmPassword,
+      ...(email !== undefined ? { email } : {}),
     },
   });
 }

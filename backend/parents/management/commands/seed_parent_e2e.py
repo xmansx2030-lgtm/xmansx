@@ -5,6 +5,7 @@ import os
 import uuid
 from datetime import time, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -35,6 +36,14 @@ from parents.services import decide_registration, submit_registration
 from schools.models import School, SchoolSettings
 from student_warnings.models import StudentWarning
 from students.models import Grade, Section, Student, StudentEnrollment
+
+
+def start_fixture_session(*, fixture_now, **kwargs):
+    # Only this guarded synthetic seed simulates a time after both fixture periods.
+    # Keep real administrative period-start validation in place for all requests.
+    attendance_now = fixture_now.replace(hour=1, minute=0, second=0, microsecond=0)
+    with patch("attendance.services.admin_preparation.school_now", return_value=attendance_now):
+        return start_session(**kwargs)
 
 
 def fixture_pdf():
@@ -69,6 +78,11 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--password", required=True)
         parser.add_argument("--output", required=True)
+        parser.add_argument(
+            "--enable-registration",
+            action="store_true",
+            help="Enable registration only in the three newly created synthetic schools.",
+        )
         parser.add_argument(
             "--expire-session-for",
             help="Expire only an account recorded in this synthetic fixture.",
@@ -138,7 +152,7 @@ class Command(BaseCommand):
                 for slot in range(10, 990, 10)
                 if not User.objects.filter(
                     mobile__in=[
-                        f"+966551800{slot + offset:03d}" for offset in (1, 2, 3, 6, 7, 8, 9)
+                        f"+966551800{slot + offset:03d}" for offset in range(10)
                     ]
                 ).exists()
             ),
@@ -166,11 +180,14 @@ class Command(BaseCommand):
             "rejected_mobile": f"+966551800{slot + 7:03d}",
             "employee": {"id": employee.id, "mobile": employee.mobile},
             "schools": [],
+            "email_recovery": [],
+            "registration_enabled": bool(options["enable_registration"]),
         }
         for index, letter in enumerate(("a", "b", "c"), 1):
             school = School.objects.create(
                 name=f"مدرسة اختبار بوابة الأسرة {letter.upper()}",
                 slug=f"parent-e2e-{letter}-{run}",
+                feature_access={"PARENT_PORTAL": True},
             )
             with tenant_context(school_id=school.id):
                 SchoolSettings.objects.create(school=school, timezone="Asia/Riyadh")
@@ -218,6 +235,9 @@ class Command(BaseCommand):
                 )
                 for role in ("SCHOOL_MANAGER", "TEACHER"):
                     SchoolMembershipRole.objects.create(membership=membership, role=role)
+                # The isolated expired-link fixture needs the registration service.
+                # Disable the newly created school's config before this transaction
+                # commits unless the caller explicitly requests browser acceptance.
                 registration = ParentRegistrationConfig.objects.create(school=school, enabled=True)
                 schedule = BellSchedule.objects.create(school=school, name="جدول اختبار الأسرة")
                 for sequence in (1, 2):
@@ -276,14 +296,16 @@ class Command(BaseCommand):
                         school_id=school.id,
                     )
                     # Reuse production services and roster snapshots for actual submission.
-                    draft, _, _ = start_session(
+                    draft, _, _ = start_fixture_session(
+                        fixture_now=local,
                         school=school,
                         membership=membership,
                         section=section,
                         attendance_date=today,
                         period_sequence=1,
                     )
-                    submitted, _, _ = start_session(
+                    submitted, _, _ = start_fixture_session(
+                        fixture_now=local,
                         school=school,
                         membership=membership,
                         section=section,
@@ -369,7 +391,8 @@ class Command(BaseCommand):
                         document_id=document.id,
                     )
                 elif index == 2:
-                    submitted, _, _ = start_session(
+                    submitted, _, _ = start_fixture_session(
+                        fixture_now=local,
                         school=school,
                         membership=membership,
                         section=section,
@@ -384,6 +407,39 @@ class Command(BaseCommand):
                     )
                     entry["absent_session_id"] = submitted.id
                 fixture["schools"].append(entry)
+                # Keep later recovery fixtures out of the saved attendance roster.
+                recovery_section = Section.objects.create(
+                    school=school,
+                    grade=grade,
+                    name="استرداد البريد",
+                    code="PARENT_EMAIL_RECOVERY",
+                    department=section.department,
+                )
+                recovery_mobile = f"+966551800{slot + (0, 4, 5)[index - 1]:03d}"
+                recovery_identifier = f"R{slot:03d}{index}180"
+                recovery_student = Student.objects.create(
+                    school=school,
+                    full_name=f"طالب استرداد البريد الصناعي {index}",
+                    national_id_encrypted=encrypt_national_id(recovery_identifier),
+                    national_id_lookup_hash=national_id_lookup_hash(recovery_identifier),
+                    national_id_masked=mask_national_id(recovery_identifier),
+                    guardian_name="ولي استرداد البريد الصناعي",
+                    guardian_mobile=recovery_mobile,
+                )
+                StudentEnrollment.objects.create(
+                    school=school, student=recovery_student, academic_year=year,
+                    grade=grade, section=recovery_section, enrolled_at=year.start_date,
+                )
+                fixture["email_recovery"].append({
+                    "mobile": recovery_mobile,
+                    "email": f"recovery-{run}-{index}@parent.invalid",
+                    "student_id": recovery_student.id,
+                    "student_name": recovery_student.full_name,
+                    "identifier": recovery_identifier,
+                    "school_id": school.id,
+                    "registration_path": entry["registration_path"],
+                    "staff_mobile": user.mobile,
+                })
                 if index == 3:
                     expired_mobile = f"+966551800{slot + 6:03d}"
                     expired_identifier = f"X{slot:03d}3180"
@@ -409,6 +465,7 @@ class Command(BaseCommand):
                         data={
                             "name": "ولي رابط اختبار منتهي",
                             "mobile": expired_mobile,
+                            "email": f"expired-{run}@parent.invalid",
                             "student_identifier": expired_identifier,
                             "relationship_type": "GUARDIAN",
                         },
@@ -433,6 +490,9 @@ class Command(BaseCommand):
                         expires_at=timezone.now() - timedelta(seconds=1)
                     )
                     fixture["expired_activation_url"] = expired_decision["activation_url"]
+                if not options["enable_registration"]:
+                    registration.enabled = False
+                    registration.save(update_fields=["enabled", "updated_at"])
         output = Path(options["output"]).resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(fixture, ensure_ascii=False, indent=2), encoding="utf-8")

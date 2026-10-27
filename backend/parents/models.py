@@ -77,6 +77,9 @@ class GuardianRegistrationRequest(TimestampedModel):
     mobile_encrypted = models.TextField()
     mobile_hash = models.CharField(max_length=64)
     mobile_masked = models.CharField(max_length=20)
+    email_encrypted = models.TextField(blank=True, default="", db_default="")
+    email_hash = models.CharField(max_length=64, blank=True, default="", db_default="")
+    email_masked = models.CharField(max_length=254, blank=True, default="", db_default="")
     identifier_encrypted = models.TextField()
     identifier_hash = models.CharField(max_length=64)
     receipt_hash = models.CharField(max_length=64, unique=True)
@@ -121,6 +124,13 @@ class GuardianActivation(TimestampedModel):
     used_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     delivery_status = models.CharField(max_length=12, default="PENDING")
+    delivery_channel = models.CharField(max_length=10, default="SMS", db_default="SMS")
+    email_hash = models.CharField(max_length=64, blank=True, default="", db_default="")
+    delivery_key = models.UUIDField(default=uuid.uuid4, editable=False, null=True)
+    activated_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="+",
+    )
     failure_code = models.CharField(max_length=60, blank=True)
     provider_reference = models.CharField(max_length=100, blank=True)
 
@@ -164,6 +174,13 @@ class GlobalMobileChangeRequest(TimestampedModel):
     reason = models.CharField(max_length=300)
     status = models.CharField(max_length=20, default="PENDING")
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status="PENDING"), name="parent_global_change_intake_only"
+            )
+        ]
+
 
 class RecipientContactBlock(TimestampedModel):
     school = models.ForeignKey("schools.School", on_delete=models.CASCADE)
@@ -195,6 +212,20 @@ class RecipientContactBlock(TimestampedModel):
 
 # Request models are separated by responsibility, registered in this same app.
 # Imported after relation models to keep dependency contracts explicit.
+from parents.email_recovery_models import (  # noqa: E402,F401
+    AccountRecoveryEmail,
+    AccountRecoveryEmailDelivery,
+)
+from parents.family_invitation_models import (  # noqa: E402,F401
+    GuardianFamilyInvitation,
+    GuardianFamilyInvitationChild,
+)
+from parents.recovery_models import (  # noqa: E402,F401
+    GlobalAccountRecoveryCase,
+    RecoveryEvidenceReference,
+    RecoveryReviewAuthorization,
+    RecoveryReviewDecision,
+)
 from parents.request_models import (  # noqa: E402,F401
     AttendanceCorrectionRequest,
     FamilyPublication,

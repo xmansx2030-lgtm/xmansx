@@ -106,8 +106,25 @@ DATABASE_RLS_ENFORCED = False
 # Activation URL is constructed from trusted deployment configuration, never Host.
 PARENT_PORTAL_BASE_URL = env_str("PARENT_PORTAL_BASE_URL", "http://localhost:5173")
 PARENT_ACTIVATION_TTL_SECONDS = env_int("PARENT_ACTIVATION_TTL_SECONDS", 48 * 60 * 60)
+PARENT_FAMILY_INVITATION_TTL_SECONDS = env_int("PARENT_FAMILY_INVITATION_TTL_SECONDS", 24 * 60 * 60)
+PARENT_FAMILY_INVITATION_SMS_ENABLED = env_bool("PARENT_FAMILY_INVITATION_SMS_ENABLED", False)
+# Only invitation delivery; absence SMS configuration and eligibility are independent.
+PARENT_FAMILY_INVITATION_SMS_ADAPTER = env_str("PARENT_FAMILY_INVITATION_SMS_ADAPTER", "provider")
 PARENT_REGISTRATION_IP_LIMIT = env_int("PARENT_REGISTRATION_IP_LIMIT", 60)
 PARENT_REGISTRATION_MOBILE_LIMIT = env_int("PARENT_REGISTRATION_MOBILE_LIMIT", 10)
+
+# Recovery delivery only; this never disables the parent-space ownership gate.
+PARENT_RECOVERY_EMAIL_ENABLED = env_bool("PARENT_RECOVERY_EMAIL_ENABLED", False)
+PARENT_RECOVERY_VERIFY_TTL_SECONDS = env_int("PARENT_RECOVERY_VERIFY_TTL_SECONDS", 86400)
+PARENT_RECOVERY_RESET_TTL_SECONDS = env_int("PARENT_RECOVERY_RESET_TTL_SECONDS", 900)
+PARENT_RECOVERY_EMAIL_ADAPTER = env_str("PARENT_RECOVERY_EMAIL_ADAPTER", "resend")
+PARENT_RECOVERY_SYNTHETIC_EMAIL_ROOT = env_str("PARENT_RECOVERY_SYNTHETIC_EMAIL_ROOT", "")
+RESEND_API_KEY = env_str("RESEND_API_KEY", "")
+RESEND_FROM_EMAIL = env_str("RESEND_FROM_EMAIL", "")
+RESEND_TIMEOUT_SECONDS = env_int("RESEND_TIMEOUT_SECONDS", 10)
+SUBSCRIPTION_EMAIL_ENABLED = env_bool("SUBSCRIPTION_EMAIL_ENABLED", False)
+SUBSCRIPTION_EMAIL_FROM = env_str("SUBSCRIPTION_EMAIL_FROM", RESEND_FROM_EMAIL)
+SCHOOL_ACCOUNT_EMAIL_RECOVERY_ENABLED = env_bool("SCHOOL_ACCOUNT_EMAIL_RECOVERY_ENABLED", False)
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -331,6 +348,7 @@ CELERY_TIMEZONE = TIME_ZONE
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_ACKS_LATE = True
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_IMPORTS = ("parents.email_recovery_tasks", "parents.activation_email")
 CELERY_TASK_ROUTES = {
     "students.process_import_job": {"queue": "imports"},
     "students.commit_import_job": {"queue": "imports"},
@@ -343,6 +361,7 @@ CELERY_TASK_ROUTES = {
 _backup_schedule_enabled = env_bool("BACKUP_SCHEDULE_ENABLED", False)
 MINISTRY_CALENDAR_ENABLED = env_bool("MINISTRY_CALENDAR_ENABLED", True)
 CELERY_BEAT_SCHEDULE = build_beat_schedule(
+    subscription_email_enabled=SUBSCRIPTION_EMAIL_ENABLED,
     ministry_calendar_enabled=MINISTRY_CALENDAR_ENABLED,
     heartbeat_interval_seconds=env_int("OPERATIONAL_HEARTBEAT_INTERVAL_SECONDS", 120),
     backup_enabled=_backup_schedule_enabled,
@@ -378,6 +397,10 @@ SPECTACULAR_SETTINGS = {
         "ParentRequestStatusEnum": ["PENDING", "NEEDS_INFO", "APPROVED", "REJECTED", "CANCELLED"],
         "ParentExcuseTypeEnum": ["EXCUSE"],
         "ParentCorrectionTypeEnum": ["CORRECTION"],
+        "RecoveryOperationEnum": "parents.recovery_models.RecoveryOperation",
+        "RecoveryEvidenceKindEnum": "parents.recovery_models.RecoveryEvidenceKind",
+        "RecoveryReviewStageEnum": "parents.recovery_models.RecoveryReviewStage",
+        "RecoveryRecommendationEnum": "parents.recovery_models.RecoveryRecommendation",
     },
 }
 

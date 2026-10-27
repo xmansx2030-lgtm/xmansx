@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Building2, CheckCircle2, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { login } from "@/api/auth";
 import { ApiError } from "@/api/client";
@@ -15,13 +15,13 @@ import { safeReturnTo } from "@/features/auth/returnTo";
 import { authenticatedDestination } from "@/features/auth/destination";
 import { ME_QUERY_KEY, useMe } from "@/features/auth/useMe";
 import type { Me } from "@/types/auth";
+import { supportWhatsAppUrl } from "@/utils/supportWhatsApp";
 
-const WHATSAPP_MESSAGE =
-  "السلام عليكم، أحتاج التواصل معكم بخصوص منصة المواظبة XMANSX.";
-const WHATSAPP_URL = `https://wa.me/966537720207?text=${encodeURIComponent(WHATSAPP_MESSAGE)}`;
+const WHATSAPP_URL = supportWhatsAppUrl("المساعدة في تسجيل الدخول إلى الحساب.");
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const passwordRecovered = (useLocation().state as { parentPasswordRecovered?: boolean } | null)?.parentPasswordRecovered === true;
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const me = useMe();
@@ -121,8 +121,10 @@ export function LoginPage() {
           {apiError && (
             <Alert tone="danger" title="تعذر تسجيل الدخول" className="mb-4">{apiError.message}</Alert>
           )}
+          {passwordRecovered && <Alert tone="success" title="تم تغيير كلمة المرور" className="mb-4" live>سجل الدخول برقم الجوال نفسه وكلمة المرور الجديدة.</Alert>}
 
           <Button type="submit" size="lg" fullWidth className="mt-1" loading={loginMutation.isPending} loadingLabel="جارٍ الدخول...">تسجيل الدخول</Button>
+          <Link to="/forgot-password" className="mt-3 inline-flex min-h-11 items-center font-bold text-teal-800 hover:text-teal-950">نسيت كلمة المرور؟</Link>
           <div className="mt-5 flex flex-col items-center gap-2 border-t border-slate-100 pt-5 text-sm">
             <Link to="/register" className="inline-flex min-h-11 items-center gap-2 font-black text-teal-800 hover:text-teal-950">مدرستك غير مسجلة؟ أنشئها الآن <ArrowRight aria-hidden size={16} /></Link>
             <Link to="/" className="inline-flex min-h-11 items-center text-slate-500 hover:text-slate-800">العودة إلى الصفحة الرئيسية</Link>
@@ -136,7 +138,7 @@ export function LoginPage() {
         target="_blank"
         rel="noopener noreferrer"
         aria-label="تواصل معنا عبر واتساب على الرقم 0537720207"
-        title="تواصل معنا عبر واتساب"
+        title="مساعدة في تسجيل الدخول عبر واتساب"
         className="fixed bottom-5 left-5 z-40 grid size-14 place-items-center rounded-full bg-[#25D366] text-white shadow-[0_12px_30px_rgba(7,27,25,0.35)] ring-1 ring-white/30 transition duration-200 hover:-translate-y-1 hover:bg-[#20bd5a] hover:shadow-[0_16px_36px_rgba(7,27,25,0.42)] focus-visible:outline-white sm:bottom-7 sm:left-7 sm:size-16"
       >
         <svg
