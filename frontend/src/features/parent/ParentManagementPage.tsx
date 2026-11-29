@@ -625,7 +625,7 @@ function RegistrationReview({
   const reviewable = request && !request.awaiting_custody_review
     && (request.status === "PENDING" || request.status === "NEEDS_INFO" || request.needs_reapproval);
   const canReissue = request?.status === "APPROVED" && !request.needs_reapproval && !request.awaiting_custody_review;
-  const deliveryResult = reissue.data ?? action.data;
+  const deliveryResult = canReissue ? (reissue.data ?? action.data) : undefined;
   const pending = action.isPending || reissue.isPending;
   return (
     <Modal title={`طلب التسجيل #${id}`} onClose={() => { if (!pending) onClose(); }}>
