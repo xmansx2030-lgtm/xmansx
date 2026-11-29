@@ -20,6 +20,7 @@ from common.tenant_rls import tenant_context
 from memberships.models import SchoolMembership
 from platform_team.access import PlatformCapability, has_platform_capability
 from schools.models import School
+from students.models import Student
 
 logger = logging.getLogger("xmansx.school_purge")
 
@@ -212,6 +213,11 @@ def permanently_delete_school(*, school_id: int, confirmation_name: str, actor, 
                     if scoped.model is AuditLog:
                         deleted, _ = _delete_school_audit_logs(school.id)
                     else:
+                        if scoped.model is Student:
+                            # Both sides of the protected merge are being removed.
+                            Student.objects.filter(
+                                school_id=school.id, merged_into__school_id=school.id,
+                            ).update(merged_into=None)
                         deleted, _ = scoped.model._default_manager.filter(
                             **{scoped.school_field.attname: school.id}
                         ).delete()
@@ -255,9 +261,7 @@ def permanently_delete_school(*, school_id: int, confirmation_name: str, actor, 
                     ):
                         recovery_bound_ids.add(user_id)
             orphan_ids = [user_id for user_id in orphan_ids if user_id not in recovery_bound_ids]
-            if orphan_ids:
-                User.objects.filter(id__in=orphan_ids).delete()
-                deleted_user_accounts = len(orphan_ids)
+            deleted_user_accounts = _delete_orphaned_accounts(orphan_ids)
 
             # يبقى سجل منصة بلا FK للمدرسة المحذوفة وبلا اسم أو بيانات شخصية.
             record_event(
