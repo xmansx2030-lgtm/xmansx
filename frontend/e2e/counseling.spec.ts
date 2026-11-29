@@ -136,7 +136,7 @@ test("teacher referral becomes a counselor case visible on the dashboard", async
   await page.getByRole("button", { name: "رفع الملف" }).click();
   await expect(page.getByText("الخطوة: مطابقة الأعمدة", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "بدء التحليل" }).click();
-  await expect(page.getByRole("tab", { name: /جدد/ })).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByRole("button", { name: "متابعة إلى التأكيد" })).toBeEnabled({ timeout: 120_000 });
   await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
   await page.getByRole("button", { name: "اعتماد الاستيراد" }).click();
   await expect(page.getByTestId("import-result")).toBeVisible({ timeout: 60_000 });
@@ -195,7 +195,7 @@ test("teacher referral becomes a counselor case visible on the dashboard", async
   await page.goto("/referrals");
   await expect(page.getByTestId("referral-kpis")).toBeVisible({ timeout: 20_000 });
   await page.getByTestId(`open-referral-${referralId}`).click();
-  await page.getByRole("button", { name: "استلام الحالة" }).click();
+  await page.getByRole("button", { name: "تأكيد استلام الإحالة" }).click();
   await expect(page.getByTestId("referral-detail")).toContainText("تم استلام الإحالة", {
     timeout: 20_000,
   });
@@ -372,6 +372,7 @@ test("case closes with a reason and reopens with a full timeline", async ({ page
   await page.getByTestId("closure-reason").selectOption("GOALS_MET");
   await page.getByTestId("closure-improvement").selectOption("IMPROVED");
   await page.getByTestId("close-case").click();
+  await page.getByRole("dialog", { name: "تأكيد إغلاق ملف المتابعة" }).getByRole("button", { name: "تأكيد الإغلاق" }).click();
   await expect(page.getByTestId("case-status")).toHaveText("مغلقة", { timeout: 20_000 });
   await expect(page.getByTestId("closure-summary")).toContainText("تحققت أهداف الخطة");
 
