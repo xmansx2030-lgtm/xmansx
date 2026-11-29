@@ -16,7 +16,7 @@ from parents.models import GuardianStudentRelation
 from parents.request_models import ParentNotification
 from schools.models import SchoolStatus
 from student_warnings.models import StudentWarning
-from subscriptions.models import SaaSPlan, SchoolSubscription
+from subscriptions.models import EntitlementKey, PlanEntitlement, SaaSPlan, SchoolSubscription
 from tests.attendance_helpers import setup_attendance_env
 from tests.test_parent_independent_account_security import _application_role
 
@@ -109,6 +109,7 @@ def test_grouped_reads_keep_current_subscription_access(
     school = relations[0].school
     now = timezone.now()
     plan = SaaSPlan.objects.create(code="read-scope-proof", name_ar="باقة قياس")
+    PlanEntitlement.objects.create(plan=plan, key=EntitlementKey.PARENT_PORTAL, is_enabled=True)
     SchoolSubscription.objects.create(
         school=school, plan=plan, status=subscription_status,
         starts_at=now - timedelta(days=10), ends_at=now - timedelta(days=1),

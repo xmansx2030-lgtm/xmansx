@@ -180,6 +180,7 @@ class Command(BaseCommand):
             "date": today.isoformat(),
             "parent_mobile": parent_mobile,
             "rejected_mobile": f"+966551800{slot + 7:03d}",
+            "desktop_tracking_mobile": f"+966551800{slot + 5:03d}",
             "employee": {"id": employee.id, "mobile": employee.mobile},
             "schools": [],
             "email_recovery": [],

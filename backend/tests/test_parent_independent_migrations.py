@@ -58,11 +58,12 @@ def test_upgrade_real_baseline_students_preserves_data_and_old_model_contact_gua
     full_targets = executor.loader.graph.leaf_nodes()
     baseline_targets = [
         target for target in full_targets
-        if target[0] not in {"parents", "students", "student_leaves"}
+        if target[0] not in {"parents", "students", "student_leaves", "subscriptions"}
     ]
     baseline_targets.extend([
         ("students", "0006_student_merged_into"),
         ("student_leaves", "0002_gate_release_and_recipient"),
+        ("subscriptions", "0005_alter_planentitlement_key_and_more"),
     ])
     try:
         executor.migrate(baseline_targets)

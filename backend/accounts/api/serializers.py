@@ -109,12 +109,14 @@ def build_me_payload(
     memberships,
     active_membership: SchoolMembership | None,
     invitations=(),
+    *,
+    scoped_school_id: int | None = None,
 ) -> dict:
     """الاستجابة الموحدة لـ /me وlogin وswitch — لا حقول حساسة (hash/permissions داخلية)."""
     from common.tenant_rls import tenant_context
     from parents.models import GuardianStudentRelation
     from platform_team.access import get_platform_access
-    from subscriptions.entitlements import school_feature_access
+    from subscriptions.entitlements import MANAGED_FEATURES, school_feature_access
 
     platform_access = get_platform_access(user)
     # Auth views already establish this user's RLS context (including activation).
@@ -134,8 +136,14 @@ def build_me_payload(
 
     school_features = None
     if active_membership:
-        with tenant_context(school_id=active_membership.school_id, user_id=user.id):
-            school_features = school_feature_access(active_membership.school)
+        school = active_membership.school
+        if school.id == scoped_school_id or all(
+            key in school.feature_access for key in MANAGED_FEATURES
+        ):
+            school_features = school_feature_access(school)
+        else:
+            with tenant_context(school_id=school.id, user_id=user.id):
+                school_features = school_feature_access(school)
     return {
         "id": user.id,
         "mobile": user.mobile,
