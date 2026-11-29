@@ -199,7 +199,7 @@ class StudentPurgeView(SchoolScopedAPIView):
         if student.status == StudentStatus.ACTIVE:
             raise ApiError(
                 "STUDENT_ACTIVE_CANNOT_PURGE",
-                "لا يمكن الحذف النهائي لطالب نشط — غيّر حالته أولاً.",
+                "غيّر حالة السجل النشط قبل حذفه نهائيًا.",
                 status_code=409,
             )
         db_rows, storage_ok, storage_failed = purge_service.purge_student(

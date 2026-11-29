@@ -69,7 +69,7 @@ export function ReferralsTable({
       className="rounded-2xl"
     >
       <table className="block w-full text-sm md:table md:min-w-[900px]">
-        <caption className="sr-only">سجل الإحالات: الطالب والصف والفريق المسؤول والحالة والتفاصيل</caption>
+        <caption className="sr-only">سجل الإحالات، {studentTitle} والصف والفريق المسؤول والحالة والتفاصيل</caption>
         <thead className="hidden md:table-header-group">
           <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-500">
             <th className="p-3 text-start">{studentTitle}</th>

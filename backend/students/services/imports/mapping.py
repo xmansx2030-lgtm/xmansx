@@ -1,6 +1,7 @@
 """مطابقة أعمدة ملف نور مع حقول النظام — اقتراح تلقائي + تأكيد المستخدم."""
 
 from common.errors import ApiError
+from schools.role_labels import school_student_label
 
 # الحقول المستهدفة — القيم الإنجليزية ثابتة، العربية للعرض
 TARGET_FIELDS = {
@@ -17,16 +18,19 @@ TARGET_FIELDS = {
 # أسماء الأعمدة المعروفة في ملفات نور وتنويعاتها
 _ALIASES: dict[str, list[str]] = {
     "national_id": [
-        "رقم الهوية", "السجل المدني", "هوية الطالب", "رقم الهويه",
+        "رقم الهوية", "السجل المدني", "هوية الطالب", "هوية الطالبة", "رقم الهويه",
         "رقم السجل المدني", "الهوية", "رقم الاقامة", "رقم الإقامة",
         "رقم رخصة الاقامة", "رقم رخصة الإقامة",
-        "رقم جواز السفر", "رقم الجواز", "جواز السفر", "رقم الطالب",
+        "رقم جواز السفر", "رقم الجواز", "جواز السفر", "رقم الطالب", "رقم الطالبة",
     ],
-    "full_name": ["اسم الطالب", "الاسم", "اسم الطالب الرباعي", "الطالب"],
+    "full_name": [
+        "اسم الطالب", "اسم الطالبة", "الاسم", "اسم الطالب الرباعي",
+        "اسم الطالبة الرباعي", "الطالب", "الطالبة",
+    ],
     "grade": ["الصف", "المرحلة والصف", "الصف الدراسي"],
-    "section": ["الفصل", "الشعبة", "فصل الطالب"],
+    "section": ["الفصل", "الشعبة", "فصل الطالب", "فصل الطالبة"],
     "department": ["القسم", "القسم الدراسي", "المسار", "المسار الدراسي"],
-    "student_number": ["رقم الطالب", "الرقم الأكاديمي", "رقم الملف"],
+    "student_number": ["رقم الطالب", "رقم الطالبة", "الرقم الأكاديمي", "رقم الملف"],
     "guardian_name": ["اسم ولي الأمر", "ولي الأمر", "اسم ولي الامر"],
     "guardian_mobile": ["جوال ولي الأمر", "رقم جوال ولي الأمر", "جوال ولي الامر", "رقم الجوال"],
 }
@@ -106,20 +110,27 @@ def select_header_row(candidates: list[tuple[int, list[str]]]) -> tuple[int, lis
 
 
 def validate_mapping(
-    mapping: dict[str, int | None], headers_count: int, headers: list[str] | None = None
+    mapping: dict[str, int | None], headers_count: int, headers: list[str] | None = None,
+    *, school_type: str = "BOYS",
 ) -> None:
     """يتحقق من اكتمال الحد الأدنى قبل المعالجة."""
+    student = school_student_label(school_type, definite=True)
+    labels = {
+        **TARGET_FIELDS,
+        "national_id": f"رقم {student} (هوية/إقامة/جواز)",
+        "full_name": f"اسم {student}",
+    }
     for field in REQUIRED_FIELDS:
         if mapping.get(field) is None:
             raise ApiError(
                 "IMPORT_MISSING_REQUIRED_COLUMN",
-                f"عمود «{TARGET_FIELDS[field]}» مطلوب ولم يتم تحديده.",
+                f"عمود «{labels[field]}» مطلوب ولم يتم تحديده.",
                 status_code=400,
             )
     if all(mapping.get(field) is None for field in IDENTITY_FIELDS):
         raise ApiError(
             "IMPORT_MISSING_REQUIRED_COLUMN",
-            "يجب تحديد عمود رقم الطالب (هوية أو إقامة أو جواز) للمطابقة الموثوقة.",
+            f"يجب تحديد عمود رقم {student} (هوية أو إقامة أو جواز) للمطابقة الموثوقة.",
             status_code=400,
         )
     used = [i for i in mapping.values() if i is not None]
@@ -146,7 +157,7 @@ def validate_mapping(
         if incompatible:
             raise ApiError(
                 "IMPORT_INCOMPATIBLE_COLUMN",
-                f"عمود «{headers[index]}» لا يناسب حقل «{TARGET_FIELDS[field]}». "
+                f"عمود «{headers[index]}» لا يناسب حقل «{labels[field]}». "
                 "اترك الحقل الاختياري غير مرتبط أو اختر عموده الصحيح.",
                 status_code=400,
             )

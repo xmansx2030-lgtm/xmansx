@@ -16,20 +16,20 @@ import {
   createPurge,
   getInactiveStudents,
   getPurgeJob,
-  LIFECYCLE_STATUS_LABELS,
   purgePreview,
   type PurgeJob,
   type PurgePreview,
 } from "@/features/students/api";
 import { studentCountLabel, studentLabel, studentPluralLabel } from "@/utils/roles";
+import { studentLifecycleLabel } from "@/features/students/labels";
 
 const FILTERS = [
-  { key: "", label: "الكل" },
-  { key: "GRADUATED", label: "الخريجون" },
-  { key: "TRANSFERRED", label: "المنتقلون" },
-  { key: "WITHDRAWN", label: "المنسحبون" },
-  { key: "INACTIVE", label: "غير النشطين" },
-  { key: "missing", label: "سجلات لم تطابق آخر ملف نور" },
+  { key: "", label: "الكل", girlsLabel: "الكل" },
+  { key: "GRADUATED", label: "الخريجون", girlsLabel: "الخريجات" },
+  { key: "TRANSFERRED", label: "المنتقلون", girlsLabel: "المنتقلات" },
+  { key: "WITHDRAWN", label: "المنسحبون", girlsLabel: "المنسحبات" },
+  { key: "INACTIVE", label: "غير النشطين", girlsLabel: "غير النشطات" },
+  { key: "missing", label: "سجلات لم تطابق آخر ملف نور", girlsLabel: "سجلات لم تطابق آخر ملف نور" },
 ] as const;
 
 /** الطلاب غير النشطين: تصنيف، تحديد جماعي، حذف نهائي (مدير فقط). */
@@ -38,6 +38,8 @@ export function InactiveStudentsPage() {
   const schoolId = useActiveSchoolId();
   const schoolType = me.data?.active_school?.school_type ?? "BOYS";
   const student = studentLabel(schoolType, true);
+  const girls = schoolType === "GIRLS";
+  const studentNumber = `رقم ${student}`;
   const studentsLabel = studentPluralLabel(schoolType);
   const queryClient = useQueryClient();
   const isManager = me.data?.roles.includes("SCHOOL_MANAGER") ?? false;
@@ -148,10 +150,10 @@ export function InactiveStudentsPage() {
         eyebrow="السجل الأكاديمي"
         title={filter === "missing" ? importJobId ? "مراجعة السجلات غير المطابقة لهذه العملية" : "مراجعة سجلات لم تطابق آخر ملف نور" : `${studentsLabel} ${schoolType === "GIRLS" ? "غير النشطات" : "غير النشطين"}`}
         description={filter === "missing"
-          ? "المطابقة تعتمد رقم الطالب؛ قد يوجد الاسم نفسه في الملف برقم مختلف. راجع كل سجل قبل تغيير حالته."
+          ? `تعتمد المطابقة على رقم ${student}. قد يرد الاسم نفسه في الملف برقم مختلف. راجع كل سجل قبل تغيير حالته.`
           : isManager
-            ? "راجع حالات الخريجين والمنقولين والمنسحبين، واتخذ الإجراءات الجماعية بعد التحقق."
-            : `اطّلع على حالات ${studentsLabel} خارج القيد النشط وسجل انتقالهم أو تخرجهم دون تعديل البيانات.`}
+            ? "راجع سجلات التخرج والانتقال والانسحاب قبل اتخاذ إجراء جماعي."
+            : `اطّلع على حالات ${studentsLabel} خارج القيد النشط وسجل الانتقال أو التخرج.`}
         tone="operational"
         badge={isManager ? "إدارة السجل" : "عرض فقط"}
         meta={<span>{students.data ? `${students.data.count} سجلًا` : "جارٍ تحميل السجلات"}</span>}
@@ -203,7 +205,7 @@ export function InactiveStudentsPage() {
                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            {f.key === "missing" && importJobId ? "السجلات غير المطابقة لهذه العملية" : f.label}
+            {f.key === "missing" && importJobId ? "السجلات غير المطابقة لهذه العملية" : girls ? f.girlsLabel : f.label}
           </button>
         ))}
       </div>
@@ -214,7 +216,7 @@ export function InactiveStudentsPage() {
             ? "هذه سجلات لم تطابق ملف العملية المحددة، وقد تتكرر أسماؤها فيه."
             : "هذه أرقام سجلات لم تطابق آخر ملف معتمد، وقد تتكرر أسماؤها فيه."}</p>
           <p className="mt-1">
-            قارن رقم الطالب المقنّع وسجل الحضور قبل أي تصنيف أو حذف؛ وجود الاسم في الملف
+            قارن رقم {student} المقنّع وسجل الحضور قبل أي تصنيف أو حذف؛ وجود الاسم في الملف
             لا يثبت تطابق المعرّف، وقد يحتوي السجل القديم على بيانات يجب الحفاظ عليها.
           </p>
         </div>
@@ -280,7 +282,7 @@ export function InactiveStudentsPage() {
                   statusMutation.mutate({ ids: [...selected], status: "TRANSFERRED" })
                 }
               >
-                تعيين كمنتقلين
+                {girls ? "تعيين كمنتقلات" : "تعيين كمنتقلين"}
               </Button>
               <Button
                 variant="secondary"
@@ -289,7 +291,7 @@ export function InactiveStudentsPage() {
                   statusMutation.mutate({ ids: [...selected], status: "GRADUATED" })
                 }
               >
-                تعيين كخريجين
+                {girls ? "تعيين كخريجات" : "تعيين كخريجين"}
               </Button>
               <Button
                 variant="danger"
@@ -301,11 +303,11 @@ export function InactiveStudentsPage() {
                     : undefined
                 }
               >
-                حذف المحددين نهائيًا
+                {girls ? "حذف المحددات نهائيًا" : "حذف المحددين نهائيًا"}
               </Button>
               {selected.size > 0 && !selectedArePurgeable && (
                 <span className="text-xs text-amber-800">
-                  الحذف النهائي يتاح بعد تصنيف {student} وإغلاق قيده النشط.
+                  الحذف النهائي يتاح بعد تصنيف {student} وإغلاق القيد النشط.
                 </span>
               )}
               {selectedHavePossibleMatches && (
@@ -321,7 +323,7 @@ export function InactiveStudentsPage() {
               disabled={selected.size === 0 || previewMutation.isPending}
               onClick={() => previewMutation.mutate([...selected])}
             >
-              حذف المحددين نهائيًا
+              {girls ? "حذف المحددات نهائيًا" : "حذف المحددين نهائيًا"}
             </Button>
           )}
           {(filter === "GRADUATED" || filter === "TRANSFERRED") && rows.length > 0 && (
@@ -331,8 +333,8 @@ export function InactiveStudentsPage() {
               onClick={() => previewMutation.mutate(rows.map((r) => r.id))}
             >
               {filter === "GRADUATED"
-                ? `حذف جميع الخريجين المعروضين (${rows.length})`
-                : `حذف جميع المنتقلين المعروضين (${rows.length})`}
+                ? `حذف جميع ${girls ? "الخريجات المعروضات" : "الخريجين المعروضين"} (${rows.length})`
+                : `حذف جميع ${girls ? "المنتقلات المعروضات" : "المنتقلين المعروضين"} (${rows.length})`}
             </Button>
           )}
         </div>
@@ -363,7 +365,7 @@ export function InactiveStudentsPage() {
                     </th>
                   )}
                   <th className="p-3 text-start">الاسم</th>
-                  <th className="p-3 text-start">رقم الطالب</th>
+                  <th className="p-3 text-start">{studentNumber}</th>
                   <th className="p-3 text-start">آخر صف/فصل</th>
                   <th className="p-3 text-start">الحالة</th>
                   <th className="p-3 text-start">تاريخ الخروج</th>
@@ -398,14 +400,14 @@ export function InactiveStudentsPage() {
                         </span>
                       ) : null}
                     </td>
-                    <td className="p-0 md:table-cell md:p-3" dir="ltr"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden" dir="rtl">رقم الطالب</span>{student.national_id_masked}</td>
+                    <td className="p-0 md:table-cell md:p-3" dir="ltr"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden" dir="rtl">{studentNumber}</span>{student.national_id_masked}</td>
                     <td className="p-0 md:table-cell md:p-3">
                       <span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">آخر صف/فصل</span>
                       {student.grade ? `${student.grade.name} / ${student.section?.name}${student.section?.department ? ` / ${student.section.department}` : ""}` : "—"}
                     </td>
                     <td className="p-0 md:table-cell md:p-3">
                       <span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الحالة</span>
-                      {LIFECYCLE_STATUS_LABELS[student.status] ?? student.status}
+                      {studentLifecycleLabel(student.status, schoolType)}
                     </td>
                     <td className="col-span-2 p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">تاريخ الخروج</span>{student.exit_date ?? "—"}</td>
                   </tr>
@@ -414,7 +416,7 @@ export function InactiveStudentsPage() {
                   <tr className="block">
                     <td colSpan={isManager ? 6 : 5} className="block p-6 text-center text-slate-400">
                       {schoolType === "GIRLS"
-                        ? `لا توجد ${studentsLabel} مطابقات.`
+                        ? (schoolType === "GIRLS" ? "لا توجد طالبات مطابقات." : "لا يوجد طلاب مطابقون.")
                         : "لا يوجد طلاب مطابقون."}
                     </td>
                   </tr>

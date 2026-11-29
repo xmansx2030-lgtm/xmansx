@@ -24,6 +24,9 @@ export function mockApi(
         });
       }
     }
+    if (url.endsWith("/parent/session/")) {
+      return Response.json({ remaining_ms: 1_800_000 });
+    }
     return new Response(
       JSON.stringify({ code: "NOT_FOUND", message: "المورد المطلوب غير موجود.", details: {} }),
       { status: 404 },
@@ -58,6 +61,7 @@ export function buildMe(overrides: Partial<Me> = {}): Me {
     platform_role_label: "",
     platform_capabilities: [],
     must_change_password: false,
+    school_parent_portal_enabled: Boolean(overrides.active_school),
     active_school: null,
     roles: [],
     capabilities: [],

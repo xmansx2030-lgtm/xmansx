@@ -10,6 +10,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from schools.role_labels import school_student_label
 from student_warnings.models import WarningRuleType, WarningStatus
 
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -35,7 +36,7 @@ COLUMNS = (
 )
 
 
-def warning_workbook_response(*, school_name, rows):
+def warning_workbook_response(*, school_name, school_type, rows):
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet("سجل الإنذارات")
     sheet.sheet_view.rightToLeft = True
@@ -53,7 +54,11 @@ def warning_workbook_response(*, school_name, rows):
 
     sheet.append(["المدرسة", cell(school_name)])
     sheet.append([])
-    headers = [cell(label) for label, _, _ in COLUMNS]
+    student = school_student_label(school_type, definite=True)
+    headers = [
+        cell(f"اسم {student}" if key == "student_name" else label)
+        for label, key, _ in COLUMNS
+    ]
     for header in headers:
         header.font = Font(bold=True, color="FFFFFF")
         header.fill = PatternFill("solid", fgColor="0F766E")

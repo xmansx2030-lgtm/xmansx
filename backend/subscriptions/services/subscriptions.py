@@ -19,6 +19,7 @@ from subscriptions.duration import add_duration
 from subscriptions.entitlements import invalidate_school_entitlements
 from subscriptions.models import (
     LIVE_SUBSCRIPTION_STATUSES,
+    EntitlementKey,
     PlanDurationUnit,
     PlanEntitlement,
     SaaSPlan,
@@ -59,7 +60,9 @@ def _copy_entitlements(subscription: SchoolSubscription) -> None:
     SubscriptionEntitlement.objects.filter(
         subscription=subscription, is_override=False
     ).delete()
-    rows = PlanEntitlement.objects.filter(plan=subscription.plan)
+    rows = PlanEntitlement.objects.filter(plan=subscription.plan).exclude(
+        key=EntitlementKey.PARENT_PORTAL
+    )
     SubscriptionEntitlement.objects.bulk_create(
         [
             SubscriptionEntitlement(
@@ -515,6 +518,8 @@ def cancel(*, school, actor, reason: str, request=None):
 def set_entitlement_override(*, school, key: str, numeric_value=None, is_enabled=True, actor,
                              request=None):
     """تجاوز إداري لمدرسة بعينها فوق قيمة الباقة (بنود 110-112)."""
+    if key == EntitlementKey.PARENT_PORTAL:
+        raise ApiError("VALIDATION_ERROR", "تُدار بوابة ولي الأمر من إعدادات الباقة.")
     subscription = _locked_live(school)
     row, _ = SubscriptionEntitlement.objects.update_or_create(
         subscription=subscription,

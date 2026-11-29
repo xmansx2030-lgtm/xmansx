@@ -34,6 +34,7 @@ from accounts.api.serializers import (
 )
 from accounts.mobile import mask_mobile
 from accounts.models import User
+from accounts.parent_session import reset_parent_session_after_login
 from audit.models import AuditAction
 from audit.services import client_ip, record_event
 from common.errors import ApiError
@@ -225,7 +226,9 @@ class LoginView(APIView):
 
         active = _resolve_active_membership(request, memberships)
         invitations = invited_memberships_for_user(user)
-        return Response(build_me_payload(user, memberships, active, invitations))
+        account = build_me_payload(user, memberships, active, invitations)
+        reset_parent_session_after_login(request.session, account)
+        return Response(account)
 
 
 class LogoutView(APIView):

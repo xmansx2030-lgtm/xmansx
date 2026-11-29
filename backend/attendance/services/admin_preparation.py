@@ -2,6 +2,7 @@
 
 from datetime import time
 
+from academics.services.ministry_days import is_ministry_non_teaching_day
 from attendance.models import AttendanceDayContext, AttendanceSession
 from attendance.services.day_context import build_day_schedule_snapshot
 from attendance.services.periods import school_now
@@ -11,19 +12,24 @@ from schools.services.settings import get_or_create_settings
 
 def today_schedule(school, now=None):
     now = now or school_now(school)
+    day = now.date()
     context = AttendanceDayContext.objects.filter(
         school=school,
-        attendance_date=now.date(),
+        attendance_date=day,
     ).first()
     frozen = (
         context is not None
         and AttendanceSession.objects.filter(
             school=school,
-            attendance_date=now.date(),
+            attendance_date=day,
         ).exists()
     )
+    if frozen and is_ministry_non_teaching_day(school, day):
+        return now, {"schedule_name": None, "is_school_day": False, "periods": []}, (
+            context.timezone_snapshot
+        )
     snapshot = (
-        context.schedule_snapshot if frozen else build_day_schedule_snapshot(school, now.date())
+        context.schedule_snapshot if frozen else build_day_schedule_snapshot(school, day)
     )
     timezone = (
         context.timezone_snapshot if frozen else get_or_create_settings(school=school).timezone

@@ -7,7 +7,7 @@ import { ensureCsrfCookie } from "@/api/auth";
 import { Alert } from "@/components/Alert";
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
-import { SelectField, TextareaField } from "@/components/FormField";
+import { SelectField } from "@/components/FormField";
 import { TextField } from "@/components/TextField";
 import { PageSkeleton } from "@/components/Skeleton";
 import { toCanonicalMobile, toLatinDigits } from "@/features/auth/mobile";
@@ -16,10 +16,10 @@ import { normalizeRecoveryEmail, recoveryEmailError, RECOVERY_EMAIL_DESCRIPTION 
 import { useMe } from "@/features/auth/useMe";
 import {
   getRegistration,
-  getRegistrationStatus,
   parentKey,
   registerParent,
 } from "@/features/parent/api";
+import { CopyTrackingLink, registrationTrackingPath } from "@/features/parent/RegistrationTrackingPage";
 
 export function RegistrationPage() {
   const me = useMe();
@@ -38,8 +38,6 @@ export function RegistrationPage() {
   const [relationship, setRelationship] = useState("FATHER");
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState("");
-  const [tracking, setTracking] = useState("");
-  const [applicantNote, setApplicantNote] = useState("");
   const submittedMobile = me.data?.mobile ?? mobile;
   const request = useMutation({
     mutationFn: async () => {
@@ -61,24 +59,6 @@ export function RegistrationPage() {
       if (me.data) void queryClient.invalidateQueries({ queryKey: parentKey(me.data.id, "registrations") });
     },
   });
-  const status = useMutation({
-    mutationFn: async () => {
-      await ensureCsrfCookie();
-      return getRegistrationStatus(tracking.trim());
-    },
-  });
-  const resubmit = useMutation({
-    mutationFn: async () => {
-      await ensureCsrfCookie();
-      return getRegistrationStatus(tracking.trim(), applicantNote.trim());
-    },
-    onSuccess: (result) => {
-      setApplicantNote("");
-      status.reset();
-      status.mutate();
-      if (!result.status) return;
-    },
-  });
   function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
@@ -86,7 +66,7 @@ export function RegistrationPage() {
     setEmailError(invalidEmail);
     if (invalidEmail) return;
     if (!name.trim() || !identifier.trim() || !toCanonicalMobile(submittedMobile)) {
-      setError("أكمل الاسم ومعرف الطالب وأدخل رقم جوال سعودي صحيحاً.");
+      setError("أكمل الاسم ورقم هوية الطالب وأدخل رقم جوال سعودي صحيحاً.");
       return;
     }
     request.mutate();
@@ -121,20 +101,21 @@ export function RegistrationPage() {
                   title="تم استلام طلبك، وستقوم المدرسة بمراجعته."
                   live
                 />
-                <TextField
-                  label="رمز متابعة الطلب"
-                  value={receipt}
-                  readOnly
-                  dir="ltr"
-                  autoComplete="off"
-                  description="احفظ الرمز في مكان آمن لمتابعة القرار دون إدخال بيانات الطالب."
-                />
-                <Button
-                  variant="secondary"
-                  onClick={() => void navigator.clipboard?.writeText(receipt)}
-                >
-                  نسخ رمز المتابعة
-                </Button>
+                <p className="text-sm leading-6 text-slate-600">
+                  احفظ رابط المتابعة الخاص بك. ستجد فيه قرار المدرسة وطريقة استلام التفعيل بعد الموافقة.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Link to={registrationTrackingPath(receipt)}
+                    className="inline-flex min-h-11 items-center justify-center rounded-xl bg-teal-700 px-4 py-2 font-bold text-white">
+                    متابعة طلبي
+                  </Link>
+                  <CopyTrackingLink receipt={receipt} />
+                </div>
+                <details className="space-y-2 rounded-xl border border-slate-200 px-3 py-2">
+                  <summary className="cursor-pointer text-sm font-bold text-slate-700">عرض رمز المتابعة</summary>
+                  <TextField label="رمز متابعة الطلب" value={receipt} readOnly dir="ltr"
+                    onFocus={(event) => event.currentTarget.select()} autoComplete="off" />
+                </details>
                 <Button variant="ghost" onClick={() => request.reset()}>
                   تقديم طلب آخر
                 </Button>
@@ -180,7 +161,7 @@ export function RegistrationPage() {
                   }}
                 />
                 <TextField
-                  label="معرف الطالب المسجل لدى المدرسة"
+                  label="رقم هوية الطالب المسجّل لدى المدرسة"
                   required
                   autoComplete="off"
                   value={identifier}
@@ -219,53 +200,9 @@ export function RegistrationPage() {
           </>
         )}
         <section className="mt-6 border-t border-slate-200 pt-5">
-          <h2 className="font-bold">متابعة طلب سابق</h2>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (tracking.trim()) status.mutate();
-            }}
-            className="mt-3 space-y-3"
-          >
-            <TextField
-              label="رمز المتابعة"
-              dir="ltr"
-              autoComplete="off"
-              value={tracking}
-              onChange={(e) => setTracking(e.target.value)}
-              maxLength={150}
-              required
-            />
-            <Button
-              type="submit"
-              variant="secondary"
-              loading={status.isPending}
-            >
-              عرض حالة الطلب
-            </Button>
-            {status.isError && <ErrorState error={status.error} />}
-            {status.isSuccess && <Alert title={status.data.message} live />}
-            {status.data?.status === "NEEDS_INFO" && (
-              <>
-                <TextareaField
-                  label="استكمال طلب التسجيل"
-                  required
-                  value={applicantNote}
-                  onChange={(event) => setApplicantNote(event.target.value)}
-                  maxLength={600}
-                />
-                <Button
-                  loading={resubmit.isPending}
-                  onClick={() => {
-                    if (applicantNote.trim()) resubmit.mutate();
-                  }}
-                >
-                  إرسال الاستكمال إلى المدرسة
-                </Button>
-                {resubmit.isError && <ErrorState error={resubmit.error} />}
-              </>
-            )}
-          </form>
+          <Link to="/parent/track" className="inline-flex min-h-11 items-center font-bold text-teal-800">
+            متابعة طلب سابق
+          </Link>
         </section>
       </div>
     </main>

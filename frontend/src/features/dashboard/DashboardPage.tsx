@@ -356,6 +356,7 @@ function DashboardWorkspace({ me }: { me: ReturnType<typeof useMe> }) {
               <div className="deputy-operational-grid">
                 <AttentionSection query={attentionQuery} schoolType={schoolType} compact deputy />
                 <DeputyWorkspace
+                  parentPortalEnabled={me.data?.school_parent_portal_enabled === true}
                   schoolType={schoolType}
                   today={liveToday}
                   loading={todayQuery.isPending}

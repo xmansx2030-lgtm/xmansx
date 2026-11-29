@@ -13,7 +13,8 @@ import { getExcuses } from "@/features/excuses/api";
 import { ExcuseCreateCard } from "@/features/excuses/ExcuseCreateCard";
 import { ExcuseDetailCard } from "@/features/excuses/ExcuseDetailCard";
 import { StatusBadge } from "@/features/excuses/ExcusesPage";
-import { useActiveSchoolId } from "@/features/settings/hooks";
+import { useActiveSchoolId, useActiveSchoolType } from "@/features/settings/hooks";
+import { studentDayLabel, studentLifecycleLabel, studentMarkLabel } from "@/features/students/labels";
 import { StudentCounselingTab } from "@/features/counseling/StudentCounselingTab";
 import { StudentActionsTab } from "@/features/documents/StudentActionsTab";
 import { StudentDocumentsTab } from "@/features/documents/StudentDocumentsTab";
@@ -34,25 +35,6 @@ import { localIsoDate } from "@/utils/dates";
 import { studentLabel, studentPluralLabel } from "@/utils/roles";
 import type { SchoolType } from "@/types/auth";
 
-const DAY_LABELS: Record<string, string> = {
-  FULL: "غائب يومًا كاملًا",
-  PARTIAL: "حاضر — لديه غياب جزئي",
-  NONE: "حاضر",
-  UNDETERMINED: "لم يعتمد تحضير",
-};
-const MARK_LABELS: Record<string, string> = {
-  ABSENT: "غائب",
-  PRESENT: "حاضر",
-  NOT_RECORDED: "لم يعتمد تحضير الحصة",
-};
-const STATUS_LABELS: Record<string, string> = {
-  ACTIVE: "نشط",
-  GRADUATED: "متخرج",
-  TRANSFERRED: "منقول",
-  WITHDRAWN: "منسحب",
-  INACTIVE: "غير نشط",
-  ARCHIVED: "مؤرشف",
-};
 
 type Tab =
   | "summary"
@@ -257,12 +239,12 @@ export function StudentAttendanceProfilePage() {
         title={student.full_name}
         description={`${student.grade?.name ?? "لا يوجد صف حالي"} / ${student.section?.name ?? "لا يوجد فصل حالي"}${student.section?.department ? ` / ${student.section.department}` : ""}`}
         tone="executive"
-        badge={STATUS_LABELS[student.status] ?? student.status}
+        badge={studentLifecycleLabel(student.status, schoolType)}
         meta={(
           <>
             <span>الرقم الأكاديمي: {student.student_number ?? "غير متوفر"}</span>
             <span className="text-white/30">•</span>
-            <span>رقم الطالب: <bdi>{student.national_id_masked}</bdi></span>
+            <span>رقم {studentLabelText}: <bdi>{student.national_id_masked}</bdi></span>
           </>
         )}
         actions={(
@@ -296,8 +278,10 @@ export function StudentAttendanceProfilePage() {
 
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm leading-6 text-emerald-950">
         <strong className="block">قاعدة احتساب الحضور</strong>
-        حضور الطالب في أي تحضير معتمد يجعله حاضرًا في ذلك اليوم، حتى لو غاب عن حصة أخرى.
-        ولا يُحسب غائبًا يومًا كاملًا إلا إذا غاب عن جميع التحاضير المعتمدة.
+        {schoolType === "GIRLS"
+          ? "تُحتسب الطالبة حاضرة في اليوم عند تسجيل حضورها في أي تحضير معتمد، حتى لو غابت عن حصة أخرى."
+          : "حضور الطالب في أي تحضير معتمد يجعله حاضرًا في ذلك اليوم، حتى لو غاب عن حصة أخرى."}
+        {" "}ويُحتسب غياب اليوم الكامل عند تسجيل الغياب في جميع التحاضير المعتمدة.
       </div>
 
       {singleDay && singleDayMatchesProfile && tab === "summary" && (
@@ -493,7 +477,8 @@ function ExcusesTab({
 }
 
 function MorningTab({ rows }: { rows: Awaited<ReturnType<typeof getMorningAttendance>> }) {
-  return <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><table className="block w-full text-sm md:table"><thead className="hidden bg-slate-50 md:table-header-group"><tr className="border-b text-slate-500"><th className="p-3 text-start">التاريخ</th><th className="p-3 text-start">وقت الدخول</th><th className="p-3 text-start">الحالة</th><th className="p-3 text-start">التأخر المحتسب</th><th className="p-3 text-start">المصدر</th></tr></thead><tbody className="grid gap-3 p-3 md:table-row-group md:p-0">{rows.map((row) => <tr key={row.date} className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 p-4 md:table-row md:border-x-0 md:border-t-0 md:p-0"><td className="col-span-2 p-0 font-bold md:table-cell md:p-3 md:font-normal"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">التاريخ</span>{formatDate(row.date)}</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">وقت الدخول</span>{new Date(row.arrival_time).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الحالة</span>{row.status === "LATE" ? "متأخر" : "في الوقت"}</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">التأخر المحتسب</span>{row.counted_late_minutes} دقيقة</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">المصدر</span>{row.source === "BIOMETRIC" ? "جهاز" : "يدوي"}</td></tr>)}{rows.length === 0 && <tr className="block"><td colSpan={5} className="block p-6 text-center text-slate-500">لا توجد سجلات حضور صباحي في الفترة.</td></tr>}</tbody></table></div>;
+  const lateLabel = useActiveSchoolType() === "GIRLS" ? "متأخرة" : "متأخر";
+  return <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><table className="block w-full text-sm md:table"><thead className="hidden bg-slate-50 md:table-header-group"><tr className="border-b text-slate-500"><th className="p-3 text-start">التاريخ</th><th className="p-3 text-start">وقت الدخول</th><th className="p-3 text-start">الحالة</th><th className="p-3 text-start">التأخر المحتسب</th><th className="p-3 text-start">المصدر</th></tr></thead><tbody className="grid gap-3 p-3 md:table-row-group md:p-0">{rows.map((row) => <tr key={row.date} className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 p-4 md:table-row md:border-x-0 md:border-t-0 md:p-0"><td className="col-span-2 p-0 font-bold md:table-cell md:p-3 md:font-normal"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">التاريخ</span>{formatDate(row.date)}</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">وقت الدخول</span>{new Date(row.arrival_time).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الحالة</span>{row.status === "LATE" ? lateLabel : "في الوقت"}</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">التأخر المحتسب</span>{row.counted_late_minutes} دقيقة</td><td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">المصدر</span>{row.source === "BIOMETRIC" ? "جهاز" : "يدوي"}</td></tr>)}{rows.length === 0 && <tr className="block"><td colSpan={5} className="block p-6 text-center text-slate-500">لا توجد سجلات حضور صباحي في الفترة.</td></tr>}</tbody></table></div>;
 }
 
 function SingleDayOverview({ date, detail, isPending, error, canManageExcuses, onQuickExcuse }: {
@@ -531,24 +516,28 @@ function AttendanceDayOverview({ detail, canManageExcuses, onQuickExcuse }: {
   canManageExcuses: boolean;
   onQuickExcuse: (date: string, period?: number) => void;
 }) {
+  const schoolType = useActiveSchoolType();
+  const girls = schoolType === "GIRLS";
+  const presentLabel = studentMarkLabel("PRESENT", schoolType);
+  const absentLabel = studentMarkLabel("ABSENT", schoolType);
   const presentation = detail.absence_status === "FULL"
     ? {
-        title: "غائب في هذا اليوم",
-        description: "سُجل غائبًا في جميع التحاضير المعتمدة.",
+        title: `${absentLabel} في هذا اليوم`,
+        description: "سُجل الغياب في جميع التحاضير المعتمدة.",
         icon: <XCircle aria-hidden size={22} />,
         tone: "border-red-200 bg-red-50 text-red-950",
       }
     : detail.absence_status === "PARTIAL"
       ? {
-          title: "حاضر في هذا اليوم — لديه غياب جزئي",
-          description: "حضر في تحضير معتمد واحد على الأقل، لذلك يُحسب ضمن الحاضرين.",
+          title: `${presentLabel} في هذا اليوم — ${girls ? "لديها" : "لديه"} غياب جزئي`,
+          description: "سُجّل حضور حصة واحدة على الأقل ضمن التحاضير المعتمدة.",
           icon: <CircleAlert aria-hidden size={22} />,
           tone: "border-amber-200 bg-amber-50 text-amber-950",
         }
       : detail.absence_status === "NONE"
         ? {
-            title: "حاضر في هذا اليوم",
-            description: "لم يُسجل عليه غياب في أي تحضير معتمد.",
+            title: `${presentLabel} في هذا اليوم`,
+            description: "جميع الحصص المعتمدة في هذا اليوم مسجلة حضورًا.",
             icon: <CheckCircle2 aria-hidden size={22} />,
             tone: "border-emerald-200 bg-emerald-50 text-emerald-950",
           }
@@ -614,7 +603,7 @@ function AttendanceDayOverview({ detail, canManageExcuses, onQuickExcuse }: {
                   )}
                 </div>
                 <span className={`rounded-full px-2 py-1 text-[11px] font-bold ${badgeTone}`}>
-                  {MARK_LABELS[period.status]}
+                  {studentMarkLabel(period.status, schoolType)}
                 </span>
               </div>
               {isAbsent && (
@@ -656,6 +645,7 @@ function AttendanceCorrectionControl({ sessionId, sessionUpdatedAt, date, period
 }) {
   const { studentId } = useParams<{ studentId: string }>();
   const schoolId = useActiveSchoolId();
+  const schoolType = useActiveSchoolType();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -663,7 +653,7 @@ function AttendanceCorrectionControl({ sessionId, sessionUpdatedAt, date, period
   const [editingSnapshot, setEditingSnapshot] = useState<{ status: "PRESENT" | "ABSENT"; updatedAt: string } | null>(null);
   const statusForCorrection = editingSnapshot?.status ?? currentStatus;
   const nextStatus = statusForCorrection === "ABSENT" ? "PRESENT" : "ABSENT";
-  const action = nextStatus === "PRESENT" ? "تصحيح إلى حاضر" : "تصحيح إلى غائب";
+  const action = `تصحيح إلى ${studentMarkLabel(nextStatus, schoolType)}`;
   const mutation = useMutation({
     mutationFn: () => correctStudentAttendance(Number(studentId), sessionId, nextStatus, reason.trim(), editingSnapshot?.updatedAt ?? sessionUpdatedAt),
     onSuccess: () => {
@@ -746,6 +736,7 @@ function DaysTab({ days, count, page, onPage, selectedDay, onSelect, detail, det
   canManageExcuses: boolean;
   onQuickExcuse: (date: string, period?: number) => void;
 }) {
+  const schoolType = useActiveSchoolType();
   return (
     <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <div className="divide-y rounded-xl border border-slate-200 bg-white">
@@ -760,7 +751,7 @@ function DaysTab({ days, count, page, onPage, selectedDay, onSelect, detail, det
             <span>
               <strong>{formatDate(day.date)}</strong>
               <span className="mt-1 block text-sm text-slate-600">
-                {DAY_LABELS[day.absence_status]}
+                {studentDayLabel(day.absence_status, schoolType)}
               </span>
             </span>
             <span className="text-sm leading-6 text-slate-500 sm:text-end">
@@ -789,7 +780,8 @@ function PeriodTab({ rows, count, page, onPage, empty }: { rows: Awaited<ReturnT
 }
 
 function ChangesTab({ rows, count, page, onPage }: { rows: Awaited<ReturnType<typeof getAttendanceChanges>>["results"]; count: number; page: number; onPage: (page: number) => void }) {
-  return <div className="divide-y rounded-xl border border-slate-200 bg-white">{rows.map((row) => <div key={`${row.date}-${row.sequence}-${row.changed_at}`} className="p-4 text-sm"><strong>{formatDate(row.date)} - {row.period.name}</strong><p className="mt-1 text-slate-700">{row.previous_status_label} ← {row.new_status_label}{row.reason ? ` - السبب: ${row.reason}` : ""}</p><p className="text-slate-500">بواسطة: {row.actor ?? "غير معروف"} • {new Date(row.changed_at).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</p></div>)}{rows.length === 0 && <p className="p-6 text-sm text-slate-500">لا توجد تعديلات في الفترة.</p>}<Pager count={count} page={page} onPage={onPage} /></div>;
+  const schoolType = useActiveSchoolType();
+  return <div className="divide-y rounded-xl border border-slate-200 bg-white">{rows.map((row) => <div key={`${row.date}-${row.sequence}-${row.changed_at}`} className="p-4 text-sm"><strong>{formatDate(row.date)} - {row.period.name}</strong><p className="mt-1 text-slate-700">{studentMarkLabel(row.previous_status, schoolType, row.previous_status_label)} ← {studentMarkLabel(row.new_status, schoolType, row.new_status_label)}{row.reason ? ` - السبب: ${row.reason}` : ""}</p><p className="text-slate-500">بواسطة: {row.actor ?? "غير معروف"} • {new Date(row.changed_at).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</p></div>)}{rows.length === 0 && <p className="p-6 text-sm text-slate-500">لا توجد تعديلات في الفترة.</p>}<Pager count={count} page={page} onPage={onPage} /></div>;
 }
 
 function Pager({ count, page, onPage }: { count: number; page: number; onPage: (page: number) => void }) {

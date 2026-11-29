@@ -634,21 +634,31 @@ def _arrival(env, student, day, minutes, *, source=ArrivalSource.BIOMETRIC):
     )
 
 
-def test_morning_late_report_sums_occurrences_and_minutes(env):
+@pytest.mark.parametrize(("school_type", "student", "vice"), [
+    ("BOYS", "الطالب", "وكيل المدرسة"), ("GIRLS", "الطالبة", "وكيلة المدرسة"),
+])
+def test_morning_late_report_sums_occurrences_and_minutes(env, school_type, student, vice):
     """السيناريو 156: 8 مرات و137 دقيقة = ساعتان و17 دقيقة."""
-    student = env["students"][0]
+    school = env["school"]
+    school.school_type = school_type
+    school.save(update_fields=["school_type"])
+    enrolled_student = env["students"][0]
     base = date(2026, 8, 2)
     minutes = [20, 15, 25, 10, 30, 12, 18, 7]  # المجموع 137
     for index, value in enumerate(minutes):
-        _arrival(env, student, base + timedelta(days=index), value)
+        _arrival(env, enrolled_student, base + timedelta(days=index), value)
     snapshot = snapshot_service.morning_late_snapshot(
-        school=env["school"], student=student, membership=env["vice"],
+        school=school, student=enrolled_student, membership=env["vice"],
         from_date=base, to_date=base + timedelta(days=10),
     )
     assert snapshot["totals"]["occurrences"] == 8
     assert snapshot["totals"]["counted_late_minutes"] == 137
     assert snapshot["totals"]["duration"] == "2 ساعة و17 دقيقة"
     assert snapshot["rows"][0]["source_label"] == "جهاز"
+    for template in ("morning_late_report.html", "morning_late_report_v2.html"):
+        html = render_to_string(f"documents/{template}", {"data": snapshot})
+        assert f"اسم {student}</td>" in html
+        assert f">{vice}</div>" in html
 
 
 def test_morning_report_excludes_on_time_arrivals(env):

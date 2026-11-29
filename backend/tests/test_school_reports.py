@@ -145,8 +145,16 @@ def test_absence_report_accepts_partial_absence_without_planned_period_condition
 
 
 @pytest.mark.django_db
-def test_absence_report_exports_real_xlsx(report_env):
-    response = report_env["manager"].get("/api/v1/reports/absence/export.xlsx?preset=TODAY")
+@pytest.mark.parametrize(
+    ("school_type", "student_heading"), [("BOYS", "الطالب"), ("GIRLS", "الطالبة")],
+)
+def test_absence_report_exports_real_xlsx(report_env, school_type, student_heading):
+    school = report_env["school"]
+    school.school_type = school_type
+    school.save(update_fields=["school_type"])
+    response = report_env["manager"].get(
+        f"/api/v1/reports/absence/export.xlsx?preset=TODAY&student={report_env['student'].id}"
+    )
     assert response.status_code == 200
     assert response["Content-Type"] == (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -154,7 +162,8 @@ def test_absence_report_exports_real_xlsx(report_env):
     workbook = load_workbook(BytesIO(response.content), read_only=True)
     sheet = workbook["الغياب"]
     assert sheet["A1"].value == "تقرير الغياب"
-    assert sheet["A7"].value == "الطالب"
+    assert f"سجل {student_heading}" in sheet["B4"].value
+    assert sheet["A7"].value == student_heading
     assert sheet["B7"].value == "جوال ولي الأمر"
     assert sheet["I7"].value == "حصص دون عذر"
     assert sheet["A8"].value == "طالب التقرير"
@@ -289,6 +298,8 @@ def test_print_and_pdf_include_all_151_filtered_results(report_env, kind, monkey
     from django.test.utils import CaptureQueriesContext
     env = report_env
     school = env["school"]
+    school.school_type = "GIRLS"
+    school.save(update_fields=["school_type"])
     year = AcademicYear.objects.get(school=school)
     grade = Grade.objects.create(school=school, name="الثاني", code="G2", sequence=2)
     section = Section.objects.create(school=school, grade=grade, name="ب", code="B")
@@ -416,6 +427,7 @@ def test_print_and_pdf_include_all_151_filtered_results(report_env, kind, monkey
         directives = {value.strip() for value in download["Cache-Control"].split(",")}
         assert {"private", "no-store"} <= directives
         assert download.content == b"%PDF-1.7"
+        assert ">الطالبة</th>" in rendered[-1]
         assert all(f"<td>طالب طباعة {i:03d}</td>" in rendered[-1] for i in range(151))
         assert "<td>طالب طباعة 151</td>" not in rendered[-1]
 

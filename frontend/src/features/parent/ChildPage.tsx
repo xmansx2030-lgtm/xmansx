@@ -46,6 +46,7 @@ import {
   timeOnly,
   todayDate,
 } from "@/features/parent/shared";
+import { PARENT_IDLE_LOGIN_PATH } from "@/features/parent/useParentIdleSession";
 
 const tabs = [
   { id: "today", label: "اليوم", Icon: Sunrise },
@@ -96,11 +97,13 @@ function ChildProfile({ relation, userId }: { relation: number; userId: number |
     (error, part) => {
       if (!accessDenied(error)) return;
       void (async () => {
-        await purgeSensitiveBrowserCaches();
+        await purgeSensitiveBrowserCaches({ preserveAttendanceDrafts: error.code === "PARENT_SESSION_IDLE" });
         if (error.status === 401 || error.code === "AUTHENTICATION_REQUIRED") {
           await queryClient.cancelQueries();
           queryClient.clear();
-          navigate("/login", { replace: true });
+          navigate(error.code === "PARENT_SESSION_IDLE" ? PARENT_IDLE_LOGIN_PATH : "/login", {
+            replace: true,
+          });
           return;
         }
         // A rejected write or revoked publication need not revoke the child grant.
@@ -297,7 +300,7 @@ function Today({ detail, onSubmitExcuse }: { detail: ChildDetail; onSubmitExcuse
           )}
           <p className="parent-meta mt-3">
             {!morning.arrival_time
-              ? "غياب بصمة الوصول لا يعني غياب الطالب عن المدرسة."
+              ? "غياب بصمة الوصول لا يثبت الغياب عن المدرسة."
               : `آخر تحديث: ${dateTime(morning.updated_at)}`}
           </p>
         </section>
@@ -440,7 +443,7 @@ function History({ relation, range, onRangeChange, onAccessError, onSelectDay }:
               ))}
             </dl>
             <p className="parent-meta mt-3">
-              تشمل أيام الحضور كل يوم سجّلت فيه المدرسة حضور الطالب في حصة واحدة على الأقل.
+              تشمل أيام الحضور كل يوم سجّلت فيه المدرسة حضور حصة واحدة على الأقل.
             </p>
             <details className="parent-disclosure mt-3">
               <summary>إحصاءات الحصص</summary>

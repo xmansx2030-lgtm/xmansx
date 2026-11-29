@@ -50,7 +50,8 @@ import {
 } from "@/features/reports/api";
 import { getSections, getStudents, type StudentRow } from "@/features/students/api";
 import { usePrintShortcut } from "@/hooks/usePrintShortcut";
-import { roleLabel, studentCountLabel, studentLabel, studentPluralLabel } from "@/utils/roles";
+import type { SchoolType } from "@/types/auth";
+import { roleLabel, studentLabel, studentPluralLabel } from "@/utils/roles";
 
 type Tab = "absence" | "lateness" | "referrals";
 
@@ -72,7 +73,6 @@ const PRESETS: [ReportPreset, string][] = [
 const INITIAL_FILTERS: CommonReportFilters = { preset: "LAST_30_DAYS", page: 1 };
 const ABSENCE_TYPE_LABELS: Record<string, string> = { ALL: "الكل", FULL: "يوم كامل", PARTIAL: "جزئي" };
 const EXCUSE_TYPE_LABELS: Record<string, string> = { ALL: "الكل", UNEXCUSED: "دون عذر", EXCUSED: "بعذر فقط", MIXED: "مختلط" };
-const REFERRAL_STATUS_LABELS: Record<string, string> = { OPEN: "المفتوحة", PENDING_VICE: "بانتظار الوكيل", UNDER_VICE_REVIEW: "قيد معالجة الوكيل", REFERRED: "محوّلة للمرشد", ACKNOWLEDGED: "قيد متابعة المرشد", CLOSED: "مغلقة", CANCELLED: "ملغاة" };
 
 const REPORT_TITLES: Record<Tab, string> = {
   absence: "تقرير الغياب",
@@ -109,11 +109,11 @@ function formatRange(context?: ReportResponse<unknown, unknown>["context"]) {
   return `${formatDate(context.range.from_date)} - ${formatDate(context.range.to_date)}`;
 }
 
-function formatScope(context?: ReportResponse<unknown, unknown>["context"]) {
+function formatScope(schoolType: SchoolType, context?: ReportResponse<unknown, unknown>["context"]) {
   if (!context) return "نطاق المدرسة الحالية";
   if (context.scope.counselor_membership_id) {
     const filterScope = context.scope.section_id ? " · فصل محدد" : context.scope.grade_id ? " · صف محدد" : "";
-    return `الإحالات الخاصة بالمرشد${filterScope}`;
+    return `الإحالات الخاصة ${schoolType === "GIRLS" ? "بالمرشدة" : "بالمرشد"}${filterScope}`;
   }
   if (context.scope.section_id) return "فصل محدد حسب الفلتر";
   if (context.scope.grade_id) return "صف محدد حسب الفلتر";
@@ -243,7 +243,7 @@ export function ReportsPage() {
         items={isCounselorReport ? [{ value: "referrals", label: "إحالاتي" }] : [
           { value: "absence", label: "الغياب" },
           { value: "lateness", label: "التأخر" },
-          { value: "referrals", label: "الإحالات للمرشد" },
+          { value: "referrals", label: schoolType === "GIRLS" ? "الإحالات للمرشدة" : "الإحالات للمرشد" },
         ]}
       />
 
@@ -362,7 +362,7 @@ function ReportFilters({ schoolId, draft, dateError, setDraft, selectedStudent, 
           schoolId={schoolId}
           grade={draft.grade}
           section={draft.section}
-          label={studentLabel(schoolType, true)}
+          schoolType={schoolType}
           selectedStudent={selectedStudent}
           onSelect={setSelectedStudent}
         />
@@ -376,14 +376,15 @@ function ReportFilters({ schoolId, draft, dateError, setDraft, selectedStudent, 
   );
 }
 
-function ReportStudentFilter({ schoolId, grade, section, label, selectedStudent, onSelect }: {
+function ReportStudentFilter({ schoolId, grade, section, schoolType, selectedStudent, onSelect }: {
   schoolId: number;
   grade: CommonReportFilters["grade"];
   section: CommonReportFilters["section"];
-  label: string;
+  schoolType: SchoolType;
   selectedStudent: StudentRow | null;
   onSelect: (student: StudentRow | null) => void;
 }) {
+  const label = studentLabel(schoolType, true);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const deferredSearch = useDeferredValue(search.trim());
@@ -429,9 +430,9 @@ function ReportStudentFilter({ schoolId, grade, section, label, selectedStudent,
           )}
           {(candidates.data?.next || page > 1) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
-              <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>الطلاب السابقون</Button>
+              <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>{schoolType === "GIRLS" ? "الطالبات السابقات" : "الطلاب السابقون"}</Button>
               <span className="text-xs text-slate-600">{results ? `${results.count} نتيجة بحث` : ""}</span>
-              <Button size="sm" variant="secondary" disabled={!results?.next} onClick={() => setPage(page + 1)}>الطلاب التاليون</Button>
+              <Button size="sm" variant="secondary" disabled={!results?.next} onClick={() => setPage(page + 1)}>{schoolType === "GIRLS" ? "الطالبات التاليات" : "الطلاب التاليون"}</Button>
             </div>
           )}
         </div>
@@ -452,17 +453,18 @@ function AbsenceReport({ schoolId, filters, onPage, onFilterChange, dateError, s
   return (
     <ReportFrame
       title={REPORT_TITLES.absence}
-      description="نتائج الغياب مجمعة حسب الطالب؛ الكامل يعني الغياب في كل الحصص المعتمدة، والجزئي يعني حضورًا مثبتًا في حصة أخرى."
+      description={`تُجمع نتائج الغياب لكل ${studentLabel(schoolType)}. الغياب الكامل يشمل جميع الحصص المعتمدة، والغياب الجزئي يشمل يومًا سُجّل فيه حضور حصة أخرى.`}
       fileSlug="absence-report"
       dateError={dateError}
       schoolName={schoolName}
-      scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} المحدد بالفلتر` : undefined}
+      schoolType={schoolType}
+      scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} ${schoolType === "GIRLS" ? "المحددة" : "المحدد"} بالفلتر` : undefined}
       query={report}
       rows={report.data?.results ?? []}
-      columns={absenceColumns}
+      columns={absenceColumns(schoolType)}
       controls={<><Select label="نوع الغياب" value={absenceType} onChange={(value) => { setAbsenceType(value); onFilterChange(); }} options={[["ALL", "الكل"], ["FULL", "يوم كامل"], ["PARTIAL", "جزئي"]]} /><Select label="حالة العذر" value={excuseType} onChange={(value) => { setExcuseType(value); onFilterChange(); }} options={[["ALL", "الكل"], ["UNEXCUSED", "دون عذر"], ["EXCUSED", "بعذر فقط"], ["MIXED", "مختلط"]]} /></>}
       summary={(data) => <div className="max-w-sm"><MetricCard label={studentPluralLabel(schoolType)} value={data.summary.students} /></div>}
-      table={(data, isPrint) => <AbsenceTable rows={data.results} showDetails={!isPrint} />}
+      table={(data, isPrint) => <AbsenceTable rows={data.results} showDetails={!isPrint} schoolType={schoolType} />}
       loadPrintReport={(signal) => getAbsenceReport(printFilters(filters, report.data!.context), { absenceType, excuseType }, signal)}
       onExportPdf={(signal) => downloadReportPdf("absence", filters, { absence_type: absenceType, excuse_type: excuseType }, signal)}
       printScope={JSON.stringify([schoolId, filters, absenceType, excuseType])}
@@ -504,13 +506,14 @@ function LatenessReport({ schoolId, filters, onPage, onFilterChange, dateError, 
       fileSlug="lateness-report"
       dateError={dateError}
       schoolName={schoolName}
-      scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} المحدد بالفلتر` : undefined}
+      schoolType={schoolType}
+      scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} ${schoolType === "GIRLS" ? "المحددة" : "المحدد"} بالفلتر` : undefined}
       query={report}
       rows={report.data?.results ?? []}
-      columns={latenessColumns}
+      columns={latenessColumns(schoolType)}
       controls={<><NumberFilter label="الحد الأدنى للمرات" value={minOccurrences} onChange={(value) => { setMinOccurrences(value); onFilterChange(); }} /><NumberFilter label="الحد الأدنى للدقائق" value={minMinutes} onChange={(value) => { setMinMinutes(value); onFilterChange(); }} /></>}
-      summary={(data) => <div className="max-w-sm"><MetricCard label={studentCountLabel(schoolType)} value={data.summary.students} /></div>}
-      table={(data, isPrint) => <LatenessTable rows={data.results} range={data.context.range} showDetails={!isPrint} />}
+      summary={(data) => <div className="max-w-sm"><MetricCard label={studentPluralLabel(schoolType)} value={data.summary.students} /></div>}
+      table={(data, isPrint) => <LatenessTable rows={data.results} range={data.context.range} showDetails={!isPrint} schoolType={schoolType} />}
       loadPrintReport={(signal) => getLatenessReport(printFilters(filters, report.data!.context), { minOccurrences, minMinutes }, signal)}
       onExportPdf={(signal) => downloadReportPdf("lateness", filters, { min_occurrences: minOccurrences || undefined, min_minutes: minMinutes || undefined }, signal)}
       printScope={JSON.stringify([schoolId, filters, minOccurrences, minMinutes])}
@@ -537,7 +540,20 @@ function LatenessReport({ schoolId, filters, onPage, onFilterChange, dateError, 
 }
 
 function ReferralsReport({ schoolId, filters, onPage, onFilterChange, dateError, schoolType, schoolName, isCleared, onClear, onRestore, isCounselorReport, isPrinting, onPrintingChange, filterLabels }: ReportProps & { isCounselorReport: boolean }) {
-  const [status, setStatus] = useState("");
+  const girls = schoolType === "GIRLS";
+  const counselorLabel = girls ? "المرشدة" : "المرشد";
+  const referrerLabel = girls ? "المُحيلة" : "المُحيل";
+  const unassignedLabel = girls ? "غير معيّنة" : "غير معيّن";
+  const statusLabels = {
+    OPEN: "المفتوحة",
+    PENDING_VICE: `بانتظار ${roleLabel("VICE_PRINCIPAL", schoolType)}`,
+    UNDER_VICE_REVIEW: `قيد معالجة ${roleLabel("VICE_PRINCIPAL", schoolType)}`,
+    REFERRED: girls ? "محوّلة للمرشدة" : "محوّلة للمرشد",
+    ACKNOWLEDGED: `قيد متابعة ${counselorLabel}`,
+    CLOSED: "مغلقة",
+    CANCELLED: "ملغاة",
+  };
+  const [status, setStatus] = useState<keyof typeof statusLabels | "">("");
   const [category, setCategory] = useState("");
   const [reason, setReason] = useState("");
   const [source, setSource] = useState("");
@@ -555,39 +571,40 @@ function ReferralsReport({ schoolId, filters, onPage, onFilterChange, dateError,
   });
   return (
     <ReportFrame<ReferralRow, ReferralReportSummary>
-      title={isCounselorReport ? "تقرير إحالاتي" : REPORT_TITLES.referrals}
-      description={isCounselorReport ? "الإحالات المحوّلة إليك فقط، حسب الفترة والفلاتر المحددة." : "الإحالات المعروضة للمدير والوكيل حسب نطاق الرؤية والصلاحيات الحالية."}
+      title={isCounselorReport ? "تقرير إحالاتي" : girls ? "تقرير الإحالات للمرشدة" : REPORT_TITLES.referrals}
+      description={isCounselorReport ? "الإحالات المحوّلة إليك فقط، حسب الفترة والفلاتر المحددة." : "تظهر الإحالات وفق نطاق الرؤية والصلاحيات الحالية."}
       fileSlug="referrals-report"
       dateError={dateError}
       schoolName={schoolName}
-      scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} المحدد بالفلتر` : undefined}
+      schoolType={schoolType}
+      scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} ${schoolType === "GIRLS" ? "المحددة" : "المحدد"} بالفلتر` : undefined}
       query={report}
       rows={report.data?.results ?? []}
-      columns={referralColumns}
+      columns={referralColumns(schoolType)}
       controls={<>
-        <Select label="الحالة" value={status} onChange={(value) => { setStatus(value); onFilterChange(); }} options={[
-          ["", "الكل"], ["OPEN", "المفتوحة"],
-          ...(!isCounselorReport ? [["PENDING_VICE", "بانتظار الوكيل"], ["UNDER_VICE_REVIEW", "قيد معالجة الوكيل"]] as [string, string][] : []),
-          ["REFERRED", "محوّلة للمرشد"], ["ACKNOWLEDGED", "قيد متابعة المرشد"], ["CLOSED", "مغلقة"], ["CANCELLED", "ملغاة"],
+        <Select label="الحالة" value={status} onChange={(value) => { setStatus(value as typeof status); onFilterChange(); }} options={[
+          ["", "الكل"], ["OPEN", statusLabels.OPEN],
+          ...(!isCounselorReport ? [["PENDING_VICE", statusLabels.PENDING_VICE], ["UNDER_VICE_REVIEW", statusLabels.UNDER_VICE_REVIEW]] as [string, string][] : []),
+          ["REFERRED", statusLabels.REFERRED], ["ACKNOWLEDGED", statusLabels.ACKNOWLEDGED], ["CLOSED", statusLabels.CLOSED], ["CANCELLED", statusLabels.CANCELLED],
         ]} />
         <Select label="الأولوية" value={priority} onChange={(value) => { setPriority(value); onFilterChange(); }} options={[["", "الكل"], ["HIGH", "عاجلة"], ["NORMAL", "عادية"]]} />
         <Select label="الفئة" value={category} onChange={(value) => { setCategory(value); setReason(""); onFilterChange(); }} options={[["", "الكل"], ...(options.data?.categories.map((item) => [item.value, item.label] as [string, string]) ?? [])]} />
         <Select label="السبب" value={reason} onChange={(value) => { setReason(value); onFilterChange(); }} disabled={!reasons.length} options={[["", "الكل"], ...reasons.map((item) => [item.value, item.label] as [string, string])]} />
-        <Select label="المُحيل" value={source} onChange={(value) => { setSource(value); onFilterChange(); }} options={[["", "الكل"], ["TEACHER", roleLabel("TEACHER", schoolType)], ["VICE_PRINCIPAL", roleLabel("VICE_PRINCIPAL", schoolType)], ["SCHOOL_MANAGER", roleLabel("SCHOOL_MANAGER", schoolType)]]} />
-        {!isCounselorReport && <Select label="المرشد" value={counselor} onChange={(value) => { setCounselor(value); onFilterChange(); }} options={[["", "الكل"], ["UNASSIGNED", "غير معيّنة"], ...(counselors.data?.counselors.map((item) => [String(item.id), item.name] as [string, string]) ?? [])]} />}
+        <Select label={referrerLabel} value={source} onChange={(value) => { setSource(value); onFilterChange(); }} options={[["", "الكل"], ["TEACHER", roleLabel("TEACHER", schoolType)], ["VICE_PRINCIPAL", roleLabel("VICE_PRINCIPAL", schoolType)], ["SCHOOL_MANAGER", roleLabel("SCHOOL_MANAGER", schoolType)]]} />
+        {!isCounselorReport && <Select label={counselorLabel} value={counselor} onChange={(value) => { setCounselor(value); onFilterChange(); }} options={[["", "الكل"], ["UNASSIGNED", unassignedLabel], ...(counselors.data?.counselors.map((item) => [String(item.id), item.name] as [string, string]) ?? [])]} />}
       </>}
       summary={(data) => <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <MetricCard label="إجمالي الإحالات" value={data.summary.total} />
         {isCounselorReport ? <>
-          <MetricCard label="قيد متابعة المرشد" value={data.summary.acknowledged} tone="amber" />
+          <MetricCard label={statusLabels.ACKNOWLEDGED} value={data.summary.acknowledged} tone="amber" />
           <MetricCard label="مغلقة" value={data.summary.closed} tone="teal" />
         </> : <>
-          <MetricCard label="بانتظار الوكيل" value={data.summary.new} tone="amber" />
-          <MetricCard label="تحتاج تعيين وكيل" value={data.summary.unassigned} tone="red" />
+          <MetricCard label={statusLabels.PENDING_VICE} value={data.summary.new} tone="amber" />
+          <MetricCard label={girls ? "تحتاج تعيين وكيلة" : "تحتاج تعيين وكيل"} value={data.summary.unassigned} tone="red" />
         </>}
-        <MetricCard label="محوّلة للمرشد" value={data.summary.referred} tone="blue" />
+        <MetricCard label={statusLabels.REFERRED} value={data.summary.referred} tone="blue" />
       </div>}
-      table={(data) => <ReferralsTable rows={data.results} />}
+      table={(data) => <ReferralsTable rows={data.results} schoolType={schoolType} />}
       loadPrintReport={(signal) => getReferralsReport(printFilters(filters, report.data!.context), extra, signal)}
       onExportPdf={(signal) => downloadReportPdf("referrals", filters, extra, signal)}
       printScope={JSON.stringify([schoolId, filters, extra])}
@@ -595,12 +612,12 @@ function ReferralsReport({ schoolId, filters, onPage, onFilterChange, dateError,
       onPrintingChange={onPrintingChange}
       filterLabels={[
         ...filterLabels,
-        ...(status ? [`الحالة: ${REFERRAL_STATUS_LABELS[status]}`] : []),
+        ...(status ? [`الحالة: ${statusLabels[status]}`] : []),
         ...(priority ? [`الأولوية: ${priority === "HIGH" ? "عاجلة" : "عادية"}`] : []),
         ...(category ? [`الفئة: ${options.data?.categories.find((item) => item.value === category)?.label ?? category}`] : []),
         ...(reason ? [`السبب: ${reasons.find((item) => item.value === reason)?.label ?? reason}`] : []),
-        ...(source ? [`المُحيل: ${roleLabel(source as "TEACHER" | "VICE_PRINCIPAL" | "SCHOOL_MANAGER", schoolType)}`] : []),
-        ...(!isCounselorReport && counselor ? [`المرشد: ${counselor === "UNASSIGNED" ? "غير معيّنة" : counselors.data?.counselors.find((item) => String(item.id) === counselor)?.name ?? "مرشد محدد"}`] : []),
+        ...(source ? [`${referrerLabel}: ${roleLabel(source as "TEACHER" | "VICE_PRINCIPAL" | "SCHOOL_MANAGER", schoolType)}`] : []),
+        ...(!isCounselorReport && counselor ? [`${counselorLabel}: ${counselor === "UNASSIGNED" ? unassignedLabel : counselors.data?.counselors.find((item) => String(item.id) === counselor)?.name ?? "حسب الفلتر"}`] : []),
       ]}
       footer={report.data && <Pagination page={report.data.page} totalPages={Math.max(Math.ceil(report.data.count / report.data.page_size), 1)} onChange={onPage} />}
       excelLoading={excelLoading}
@@ -648,6 +665,7 @@ function ReportFrame<TRow, TSummary = unknown>({
   fileSlug,
   dateError,
   schoolName,
+  schoolType,
   scopeLabel,
   controls,
   query,
@@ -673,6 +691,7 @@ function ReportFrame<TRow, TSummary = unknown>({
   fileSlug: string;
   dateError?: string;
   schoolName: string;
+  schoolType: SchoolType;
   scopeLabel?: string;
   controls: React.ReactNode;
   query: {
@@ -767,7 +786,7 @@ function ReportFrame<TRow, TSummary = unknown>({
         <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-5 text-center shadow-sm print:hidden">
           <h2 className="text-lg font-black text-slate-900">تم مسح النتائج المعروضة</h2>
           <p className="mx-auto mt-2 max-w-2xl text-sm leading-6 text-slate-500">
-            هذا الإجراء يخفي نتائج التقرير من الشاشة فقط ولا يحذف سجلات الطلاب أو الحضور أو الإحالات.
+            هذا الإجراء يخفي نتائج التقرير من الشاشة فقط ولا يحذف سجلات {studentPluralLabel(schoolType)} أو الحضور أو الإحالات.
           </p>
           <Button className="mt-4" variant="secondary" onClick={onRestore}><Eye aria-hidden size={16} /> إظهار النتائج مرة أخرى</Button>
         </section>
@@ -783,7 +802,7 @@ function ReportFrame<TRow, TSummary = unknown>({
             <dl className="grid min-w-0 gap-1 text-xs text-slate-600 wrap-anywhere sm:grid-cols-2 lg:w-96 lg:shrink-0">
               <div><dt className="font-bold text-slate-500">المدرسة</dt><dd className="font-semibold text-slate-900">{schoolName}</dd></div>
               <div><dt className="font-bold text-slate-500">الفترة</dt><dd className="font-semibold text-slate-900">{formatRange(displayedData?.context)}</dd></div>
-              <div><dt className="font-bold text-slate-500">النطاق</dt><dd className="font-semibold text-slate-900">{scopeLabel ?? formatScope(displayedData?.context)}</dd></div>
+              <div><dt className="font-bold text-slate-500">النطاق</dt><dd className="font-semibold text-slate-900">{scopeLabel ?? formatScope(schoolType, displayedData?.context)}</dd></div>
               <div><dt className="font-bold text-slate-500">وقت الإعداد</dt><dd className="font-semibold text-slate-900">{formatDateTime(new Date())}</dd></div>
             </dl>
           </header>
@@ -844,10 +863,10 @@ function NumberFilter({ label, value, onChange }: { label: string; value: number
   return <TextField label={label} type="number" min={0} value={value} onChange={(event) => onChange(Math.max(Math.trunc(event.target.valueAsNumber || 0), 0))} />;
 }
 function TableShell({ children, empty }: { children: React.ReactNode; empty: boolean }) { return <DataTableShell>{empty ? <EmptyState title="لا توجد نتائج" description="غيّر الفلاتر أو الفترة ثم أعد المحاولة." compact /> : <table className="w-full min-w-[760px] text-sm">{children}</table>}</DataTableShell>; }
-function AbsenceTable({ rows, showDetails }: { rows: AbsenceRow[]; showDetails: boolean }) {
+function AbsenceTable({ rows, showDetails, schoolType }: { rows: AbsenceRow[]; showDetails: boolean; schoolType: SchoolType }) {
   return <TableShell empty={rows.length === 0}>
     <thead><tr className="border-b bg-slate-50 text-slate-500">
-      <Th>الطالب</Th><Th>جوال ولي الأمر</Th><Th>الصف/الفصل</Th><Th>كامل</Th><Th>جزئي</Th><Th>حصص غياب</Th><Th>بعذر</Th><Th>دون عذر</Th>{showDetails && <Th />}
+      <Th>{studentLabel(schoolType, true)}</Th><Th>جوال ولي الأمر</Th><Th>الصف/الفصل</Th><Th>كامل</Th><Th>جزئي</Th><Th>حصص غياب</Th><Th>بعذر</Th><Th>دون عذر</Th>{showDetails && <Th />}
     </tr></thead>
     <tbody>{rows.map((row) => <tr key={`${row.student_id}-${row.section_id ?? `${row.grade_name}/${row.section_name}`}`} className="border-b last:border-0">
       <Td strong>{row.full_name}</Td>
@@ -862,13 +881,14 @@ function AbsenceTable({ rows, showDetails }: { rows: AbsenceRow[]; showDetails: 
     </tr>)}</tbody>
   </TableShell>;
 }
-function LatenessTable({ rows, range, showDetails }: {
+function LatenessTable({ rows, range, showDetails, schoolType }: {
   rows: LatenessRow[];
   range: ReportResponse<unknown, unknown>["context"]["range"];
   showDetails: boolean;
+  schoolType: SchoolType;
 }) {
   return <TableShell empty={rows.length === 0}>
-    <thead><tr className="border-b bg-slate-50 text-slate-500"><Th>الطالب</Th><Th>الصف/الفصل</Th><Th>مرات التأخر الصباحي</Th><Th>الدقائق المحتسبة</Th>{showDetails && <Th />}</tr></thead>
+    <thead><tr className="border-b bg-slate-50 text-slate-500"><Th>{studentLabel(schoolType, true)}</Th><Th>الصف/الفصل</Th><Th>مرات التأخر الصباحي</Th><Th>الدقائق المحتسبة</Th>{showDetails && <Th />}</tr></thead>
     <tbody>{rows.map((row) => <tr key={row.student_id} className="border-b last:border-0">
       <Td strong>{row.full_name}</Td>
       <Td>{row.grade_name ?? "—"} / {row.section_name ?? "—"}</Td>
@@ -878,12 +898,12 @@ function LatenessTable({ rows, range, showDetails }: {
     </tr>)}</tbody>
   </TableShell>;
 }
-function ReferralsTable({ rows }: { rows: ReferralRow[] }) { return <TableShell empty={rows.length === 0}><thead><tr className="border-b bg-slate-50 text-slate-500"><Th>الطالب</Th><Th>الفئة/السبب</Th><Th>المُحيل</Th><Th>الوكيل المسؤول</Th><Th>المرشد</Th><Th>الأولوية</Th><Th>الحالة</Th><Th>التاريخ</Th></tr></thead><tbody>{rows.map((row) => <tr key={row.id} className="border-b last:border-0"><Td strong>{row.student.full_name}</Td><Td>{row.category_label}<span className="block text-xs text-slate-500">{row.reason_label}</span></Td><Td>{row.created_by_name ?? "—"}</Td><Td>{row.assigned_vice_principal_name ?? "غير معيّن"}</Td><Td>{row.assigned_counselor_name ?? "لم تُحوّل"}</Td><Td><Badge tone={row.priority === "HIGH" ? "danger" : "neutral"}>{row.priority_label}</Badge></Td><Td><Badge tone={row.status === "CLOSED" ? "success" : row.status === "CANCELLED" ? "danger" : "brand"} dot>{row.status_label}</Badge></Td><Td>{new Date(row.created_at).toLocaleDateString("ar-SA")}</Td></tr>)}</tbody></TableShell>; }
+function ReferralsTable({ rows, schoolType }: { rows: ReferralRow[]; schoolType: SchoolType }) { return <TableShell empty={rows.length === 0}><thead><tr className="border-b bg-slate-50 text-slate-500"><Th>{studentLabel(schoolType, true)}</Th><Th>الفئة/السبب</Th><Th>{schoolType === "GIRLS" ? "المُحيلة" : "المُحيل"}</Th><Th>{schoolType === "GIRLS" ? "الوكيلة المسؤولة" : "الوكيل المسؤول"}</Th><Th>{schoolType === "GIRLS" ? "المرشدة" : "المرشد"}</Th><Th>الأولوية</Th><Th>الحالة</Th><Th>التاريخ</Th></tr></thead><tbody>{rows.map((row) => <tr key={row.id} className="border-b last:border-0"><Td strong>{row.student.full_name}</Td><Td>{row.category_label}<span className="block text-xs text-slate-500">{row.reason_label}</span></Td><Td>{row.created_by_name ?? "—"}</Td><Td>{row.assigned_vice_principal_name ?? (schoolType === "GIRLS" ? "غير معيّنة" : "غير معيّن")}</Td><Td>{row.assigned_counselor_name ?? "لم تُحوّل"}</Td><Td><Badge tone={row.priority === "HIGH" ? "danger" : "neutral"}>{row.priority_label}</Badge></Td><Td><Badge tone={row.status === "CLOSED" ? "success" : row.status === "CANCELLED" ? "danger" : "brand"} dot>{row.status_label}</Badge></Td><Td>{new Date(row.created_at).toLocaleDateString("ar-SA")}</Td></tr>)}</tbody></TableShell>; }
 function Th({ children }: { children?: React.ReactNode }) { return <th className="p-3 text-start font-bold">{children}</th>; }
 function Td({ children, strong = false }: { children: React.ReactNode; strong?: boolean }) { return <td className={`p-3 ${strong ? "font-black text-slate-900" : "text-slate-700"}`}>{children}</td>; }
 
-const absenceColumns: CsvColumn<AbsenceRow>[] = [
-  { header: "الطالب", value: (row) => row.full_name },
+const absenceColumns = (schoolType: SchoolType): CsvColumn<AbsenceRow>[] => [
+  { header: studentLabel(schoolType, true), value: (row) => row.full_name },
   { header: "جوال ولي الأمر", value: (row) => row.guardian_mobile || "—" },
   { header: "الصف", value: (row) => row.grade_name },
   { header: "الفصل", value: (row) => row.section_name },
@@ -894,23 +914,23 @@ const absenceColumns: CsvColumn<AbsenceRow>[] = [
   { header: "حصص دون عذر", value: (row) => row.unexcused_absent_periods },
 ];
 
-const latenessColumns: CsvColumn<LatenessRow>[] = [
-  { header: "الطالب", value: (row) => row.full_name },
+const latenessColumns = (schoolType: SchoolType): CsvColumn<LatenessRow>[] => [
+  { header: studentLabel(schoolType, true), value: (row) => row.full_name },
   { header: "الصف", value: (row) => row.grade_name },
   { header: "الفصل", value: (row) => row.section_name },
   { header: "مرات التأخر الصباحي", value: (row) => row.morning_occurrences },
   { header: "الدقائق المحتسبة", value: (row) => row.morning_minutes },
 ];
 
-const referralColumns: CsvColumn<ReferralRow>[] = [
-  { header: "الطالب", value: (row) => row.student.full_name },
+const referralColumns = (schoolType: SchoolType): CsvColumn<ReferralRow>[] => [
+  { header: studentLabel(schoolType, true), value: (row) => row.student.full_name },
   { header: "الصف", value: (row) => row.student.grade_name },
   { header: "الفصل", value: (row) => row.student.section_name },
   { header: "الفئة", value: (row) => row.category_label },
   { header: "السبب", value: (row) => row.reason_label },
-  { header: "المحيل", value: (row) => row.created_by_name },
-  { header: "الوكيل المسؤول", value: (row) => row.assigned_vice_principal_name ?? "غير معيّن" },
-  { header: "المرشد", value: (row) => row.assigned_counselor_name ?? "غير معيّن" },
+  { header: schoolType === "GIRLS" ? "المحيلة" : "المحيل", value: (row) => row.created_by_name },
+  { header: schoolType === "GIRLS" ? "الوكيلة المسؤولة" : "الوكيل المسؤول", value: (row) => row.assigned_vice_principal_name ?? (schoolType === "GIRLS" ? "غير معيّنة" : "غير معيّن") },
+  { header: schoolType === "GIRLS" ? "المرشدة" : "المرشد", value: (row) => row.assigned_counselor_name ?? (schoolType === "GIRLS" ? "غير معيّنة" : "غير معيّن") },
   { header: "الأولوية", value: (row) => row.priority_label },
   { header: "الحالة", value: (row) => row.status_label },
   { header: "التاريخ", value: (row) => new Date(row.created_at).toLocaleDateString("ar-SA") },

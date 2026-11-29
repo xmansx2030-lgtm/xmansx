@@ -7,12 +7,15 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from accounts.api.views import require_password_changed
+from accounts.parent_session import check_parent_session
 from common.errors import ApiError
 from common.tenant_rls import tenant_context
+from memberships.api_base import SchoolScopedAPIView
 from parents.models import GuardianStudentRelation, RelationStatus
 from schools.models import SchoolStatus
 from subscriptions.access import BLOCKED, FULL, get_school_access_mode
 from subscriptions.entitlements import has_entitlement, require_feature
+from subscriptions.models import EntitlementKey
 
 
 def not_found():
@@ -36,10 +39,15 @@ class ParentAPIView(APIView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         require_password_changed(request.user)
+        request.parent_session_remaining_ms = check_parent_session(request)
         if self.requires_verified_email:
             from parents.email_recovery_services import require_verified_recovery_email
 
             require_verified_recovery_email(request.user)
+
+
+class ParentPortalStaffView(SchoolScopedAPIView):
+    feature_key = EntitlementKey.PARENT_PORTAL
 
 
 def owned_relation_index(user):
@@ -188,10 +196,10 @@ def parent_scope(
             raise not_found()
         if relation.school.status != SchoolStatus.ACTIVE:
             raise ApiError("SCHOOL_SUSPENDED", "المدرسة غير متاحة حالياً.", status_code=403)
-        require_feature(relation.school, "PARENT_PORTAL")
         mode = get_school_access_mode(relation.school)
         if mode == BLOCKED:
             raise ApiError("SCHOOL_SUSPENDED", "المدرسة غير متاحة حالياً.", status_code=403)
+        require_feature(relation.school, EntitlementKey.PARENT_PORTAL)
         if write and mode != FULL:
             raise ApiError(
                 "SUBSCRIPTION_WRITE_BLOCKED",

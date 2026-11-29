@@ -26,7 +26,7 @@ import type {
   WarningRow,
   WarningType,
 } from "@/features/warnings/api";
-import { roleLabel } from "@/utils/roles";
+import { roleLabel, studentPluralLabel } from "@/utils/roles";
 import {
   LEVEL_LABELS,
   WARNING_TYPE_LABELS,
@@ -79,8 +79,8 @@ export function WarningsDashboardPage() {
       </nav>
       {student !== undefined && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-900">
-          <p>تُعرض نتائج الطالب المحدد.</p>
-          <Button variant="secondary" size="sm" onClick={() => setSearchParams(showHistory ? { view: "history" } : {}, { replace: true })}>عرض جميع الطلاب</Button>
+          <p>تُعرض نتائج {me.data?.active_school?.school_type === "GIRLS" ? "الطالبة المحددة" : "الطالب المحدد"}.</p>
+          <Button variant="secondary" size="sm" onClick={() => setSearchParams(showHistory ? { view: "history" } : {}, { replace: true })}>عرض جميع {studentPluralLabel(me.data?.active_school?.school_type)}</Button>
         </div>
       )}
       {showHistory ? (

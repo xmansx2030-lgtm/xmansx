@@ -42,7 +42,7 @@ export function ParentSettingsTab() {
   const settings = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => getParentSettings(signal),
-    enabled: !!schoolId,
+    enabled: !!schoolId && me.data?.school_parent_portal_enabled === true,
   });
   const toggle = useMutation({
     mutationFn: setParentSettings,
@@ -59,6 +59,8 @@ export function ParentSettingsTab() {
         errorCorrectionLevel: "M",
       }).catch(() => setQrError(true));
   }, [registrationUrl]);
+  if (me.isSuccess && !me.data.school_parent_portal_enabled)
+    return <Alert title="بوابة ولي الأمر غير مفعّلة في باقة المدرسة" />;
   if (settings.isPending)
     return <PageSkeleton label="جارٍ تحميل تسجيل أولياء الأمور" />;
   if (settings.isError) return <ErrorState error={settings.error} />;

@@ -15,7 +15,7 @@ from parents.contact_security import blocked_student_ids
 from parents.routing import absence_sms_mobiles
 from school_sms.models import AbsenceSmsNotice, AbsenceSmsStatus, SchoolSmsIntegration
 from school_sms.security import encrypt_secret, recipient_hash
-from schools.models import SchoolSettings
+from schools.models import SchoolSettings, SchoolType
 from schools.settings_models import DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE
 from students.models import StudentStatus
 from students.services.enrollments import enrollments_on_date
@@ -100,10 +100,20 @@ def eligible_absences(*, school, attendance_date: date) -> QuerySet:
     )
 
 
+def default_absence_message_template(*, school) -> str:
+    template = DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE
+    if school.school_type == SchoolType.GIRLS:
+        return template.replace("غياب الطالب", "غياب الطالبة")
+    return template
+
+
 def absence_message_template(*, school) -> str:
-    return SchoolSettings.objects.filter(school=school).values_list(
+    template = SchoolSettings.objects.filter(school=school).values_list(
         "absence_sms_message_template", flat=True
-    ).first() or DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE
+    ).first()
+    if not template or template == DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE:
+        return default_absence_message_template(school=school)
+    return template
 
 
 def render_absence_message(*, school, summary) -> str:
@@ -197,7 +207,7 @@ def absence_preview(*, school, attendance_date: date, page: int = 1) -> dict:
         ],
         "min_approved_periods": 1,  # Effective policy for older clients.
         "message_template": absence_message_template(school=school),
-        "default_message_template": DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE,
+        "default_message_template": default_absence_message_template(school=school),
         "integration": {
             "provider": integration.provider if integration else None,
             "sender_name": integration.sender_name if integration else "",

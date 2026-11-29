@@ -134,6 +134,8 @@ if SESSION_COOKIE_AGE <= 0:
     raise ImproperlyConfigured("DJANGO_SESSION_COOKIE_AGE must be a positive number of seconds")
 if SESSION_ACTIVITY_TOUCH_INTERVAL_SECONDS <= 0:
     raise ImproperlyConfigured("SESSION_ACTIVITY_TOUCH_INTERVAL_SECONDS must be positive")
+if PARENT_SESSION_IDLE_TIMEOUT_SECONDS <= 0:
+    raise ImproperlyConfigured("PARENT_SESSION_IDLE_TIMEOUT_SECONDS must be positive")
 
 _reject_insecure_production_values()
 _validate_origins("DJANGO_CSRF_TRUSTED_ORIGINS", CSRF_TRUSTED_ORIGINS)

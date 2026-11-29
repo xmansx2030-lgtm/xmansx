@@ -35,13 +35,13 @@ def create_student(
     national_id = data["national_id"]
     lookup_hash = national_id_lookup_hash(national_id)
     if Student.objects.filter(school=school, national_id_lookup_hash=lookup_hash).exists():
-        raise ApiError("STUDENT_ALREADY_EXISTS", "يوجد طالب مسجل برقم الطالب هذا.", 409)
+        raise ApiError("STUDENT_ALREADY_EXISTS", "يوجد سجل مرتبط برقم الوثيقة هذا.", 409)
 
     student_number = data.get("student_number") or None
     if student_number and Student.objects.filter(
         school=school, student_number=student_number
     ).exists():
-        raise ApiError("STUDENT_NUMBER_ALREADY_EXISTS", "رقم الطالب مستخدم مسبقًا.", 409)
+        raise ApiError("STUDENT_NUMBER_ALREADY_EXISTS", "الرقم الأكاديمي مستخدم مسبقًا.", 409)
 
     try:
         with transaction.atomic():
@@ -66,7 +66,7 @@ def create_student(
     except IntegrityError as exc:
         raise ApiError(
             "STUDENT_ALREADY_EXISTS",
-            "تعذر إنشاء الطالب؛ رقم الوثيقة أو الرقم الأكاديمي مستخدم مسبقًا.",
+            "تعذر إنشاء السجل. رقم الوثيقة أو الرقم الأكاديمي مستخدم مسبقًا.",
             409,
         ) from exc
 
@@ -114,7 +114,7 @@ def update_student(
             ).exclude(id=student.id).exists():
                 raise ApiError(
                     "STUDENT_ALREADY_EXISTS",
-                    "يوجد طالب مسجل برقم الطالب هذا.",
+                    "يوجد سجل مرتبط برقم الوثيقة هذا.",
                     409,
                 )
             student.national_id_encrypted = encrypt_national_id(national_id)
@@ -130,7 +130,7 @@ def update_student(
             ).exclude(id=student.id).exists():
                 raise ApiError(
                     "STUDENT_NUMBER_ALREADY_EXISTS",
-                    "رقم الطالب مستخدم مسبقًا.",
+                    "الرقم الأكاديمي مستخدم مسبقًا.",
                     409,
                 )
             student.student_number = student_number
@@ -163,7 +163,7 @@ def update_student(
     except IntegrityError as exc:
         raise ApiError(
             "STUDENT_ALREADY_EXISTS",
-            "تعذر تحديث الطالب؛ رقم الوثيقة أو الرقم الأكاديمي مستخدم مسبقًا.",
+            "تعذر تحديث السجل. رقم الوثيقة أو الرقم الأكاديمي مستخدم مسبقًا.",
             409,
         ) from exc
 

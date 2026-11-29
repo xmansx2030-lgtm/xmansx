@@ -60,9 +60,10 @@ export function schoolNavigationLabel(item: NavigationItem, schoolType?: SchoolT
   return item.label;
 }
 
-export function schoolNavigation(roles: SchoolRole[], capabilities: SchoolCapability[]) {
+export function schoolNavigation(roles: SchoolRole[], capabilities: SchoolCapability[], parentPortalEnabled: boolean) {
   const deputy = roles.includes("VICE_PRINCIPAL") && !roles.includes("SCHOOL_MANAGER");
   return NAVIGATION.filter((item) => {
+    if (item.to === "/parent-management" && !parentPortalEnabled) return false;
     if (item.to === "/deputy/tasks") return deputy;
     return item.roles.some((role) => roles.includes(role)) ||
       (item.capabilities ?? []).some((capability) => capabilities.includes(capability));

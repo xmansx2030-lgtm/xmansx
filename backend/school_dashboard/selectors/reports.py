@@ -57,7 +57,7 @@ def _student_id(*, school, value) -> int | None:
         return None
     student_id = _positive_int(value, field="student")
     if not Student.objects.filter(school=school, id=student_id).exists():
-        raise ApiError("REPORT_STUDENT_NOT_FOUND", "الطالب غير موجود.", status_code=404)
+        raise ApiError("REPORT_STUDENT_NOT_FOUND", "السجل المطلوب غير موجود.", status_code=404)
     return student_id
 
 

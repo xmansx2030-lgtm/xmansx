@@ -212,7 +212,9 @@ export function AppShell() {
   const isManager = me.isSuccess && me.data.roles.includes("SCHOOL_MANAGER");
   const isVicePrincipalOnly = me.isSuccess && me.data.roles.includes("VICE_PRINCIPAL") && !isManager;
   const isCounselorWorkspace = me.isSuccess && me.data.roles.includes("COUNSELOR") && !isManager && !isVicePrincipalOnly;
-  const authorizedItems = me.isSuccess ? schoolNavigation(me.data.roles, me.data.capabilities ?? []) : [];
+  const authorizedItems = me.isSuccess
+    ? schoolNavigation(me.data.roles, me.data.capabilities ?? [], me.data.school_parent_portal_enabled === true)
+    : [];
   const items = authorizedItems.map((item) =>
     isVicePrincipalOnly && item.to === "/deputy/tasks"
       ? { ...item, label: `مهام ${schoolType === "GIRLS" ? "الوكيلة" : "الوكيل"}` }

@@ -16,6 +16,13 @@ from referrals.models import (
 )
 from schools.role_labels import school_role_label
 
+GIRLS_REFERRAL_STATUS_LABELS = {
+    ReferralStatus.PENDING_VICE: "بانتظار الوكيلة",
+    ReferralStatus.UNDER_VICE_REVIEW: "قيد معالجة الوكيلة",
+    ReferralStatus.REFERRED: "محوّلة للمرشدة",
+    ReferralStatus.ACKNOWLEDGED: "قيد متابعة المرشدة",
+}
+
 # ---- الإدخال ----
 
 
@@ -98,19 +105,23 @@ def serialize_referral_row(referral: StudentReferral) -> dict:
 
 
 def _serialize_referral_row(referral, counseling_case) -> dict:
+    school_type = referral.school.school_type
+    status_label = referral.get_status_display()
+    if school_type == "GIRLS":
+        status_label = GIRLS_REFERRAL_STATUS_LABELS.get(referral.status, status_label)
     return {
         "id": referral.id,
         "student": serialize_student_brief(referral.student),
         "source_type": referral.source_type,
         "source_type_label": school_role_label(
-            referral.source_type, referral.school.school_type
+            referral.source_type, school_type
         ),
         "category": referral.category,
         "category_label": referral.get_category_display(),
         "reason_code": referral.reason_code,
         "reason_label": referral.get_reason_code_display(),
         "status": referral.status,
-        "status_label": referral.get_status_display(),
+        "status_label": status_label,
         "priority": referral.priority,
         "priority_label": referral.get_priority_display(),
         "created_at": referral.created_at.isoformat(),

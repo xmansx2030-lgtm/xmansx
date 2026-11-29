@@ -168,13 +168,13 @@ export function ImportWizard() {
       {step === 0 && (jobId === null || job?.status === "CANCELLED") && <>
         {job?.status === "CANCELLED" && <Alert title="أُلغيت هذه العملية" />}
         {ministry.data?.profile === "NATIONAL" && <section className="rounded-2xl border border-teal-200 bg-teal-50 p-4">
-          <label className="block text-sm font-bold text-teal-950">قيد الطلاب للعام الدراسي
+          <label className="block text-sm font-bold text-teal-950">قيد {studentsLabel} للعام الدراسي
             <select className="mt-2 min-h-11 w-full rounded-xl border border-teal-200 bg-white px-3" value={targetYearId} onChange={(event) => setTargetYearId(event.target.value)} disabled={uploadMutation.isPending}>
               <option value="">العام الدراسي النشط</option>
               {years.data?.filter((year) => year.status === "UPCOMING" && Boolean(year.ministry_snapshot)).map((year) => <option key={year.id} value={year.id}>{year.name} — تجهيز قيد العام القادم</option>)}
             </select>
           </label>
-          <p className="mt-2 text-xs leading-5 text-teal-800">يُفعّل العام الرسمي تلقائيًا عند حلول موعده واكتمال قيود الطلاب. اختيار العام القادم يحفظ قيد العام الحالي وسجلاته.</p>
+          <p className="mt-2 text-xs leading-5 text-teal-800">يُفعّل العام الرسمي تلقائيًا عند حلول موعده واكتمال قيود {studentsLabel}. اختيار العام القادم يحفظ قيد العام الحالي وسجلاته.</p>
         </section>}
         <UploadStep pending={uploadMutation.isPending} onUpload={uploadMutation.mutate} />
         <ImportHistory schoolId={schoolId} kind="students" load={getImportHistory} onSelect={openJob} />
@@ -257,7 +257,7 @@ function UploadStep({
         <input
           ref={inputRef}
           type="file"
-          aria-label="اختيار ملف استيراد الطلاب"
+          aria-label={`اختيار ملف استيراد ${studentPluralLabel(schoolType)}`}
           accept=".xlsx"
           className="hidden"
           data-testid="import-file-input"
@@ -293,6 +293,11 @@ function MappingStep({
 }) {
   const schoolType = useActiveSchoolType();
   const student = studentLabel(schoolType, true);
+  const labels = {
+    ...MAPPING_LABELS,
+    full_name: `اسم ${student}`,
+    national_id: `رقم ${student} (هوية/إقامة/جواز)`,
+  };
   const [mapping, setMapping] = useState<Partial<Record<MappingField, number | "">>>(() => {
     const initial: Partial<Record<MappingField, number | "">> = {};
     const suggested = Object.keys(job.column_mapping ?? {}).length
@@ -309,8 +314,8 @@ function MappingStep({
       <h3 className="mb-1 font-bold">مطابقة الأعمدة</h3>
       <p className="mb-4 text-sm text-slate-500">
         تحقق من ربط أعمدة الملف بحقول النظام — الحقول: اسم {student} والصف والفصل مطلوبة،
-        ورقم الطالب (هوية أو إقامة أو جواز) مطلوب للمطابقة الموثوقة.
-        الحقول الاختيارية تُترك غير مرتبطة عند غياب عمودها. رقم جوال الطالب ليس
+        ورقم {student} (هوية أو إقامة أو جواز) مطلوب للمطابقة الموثوقة.
+        الحقول الاختيارية تُترك غير مرتبطة عند غياب عمودها. رقم جوال {student} ليس
         رقمًا أكاديميًا؛ إذا كان يحمل جوال ولي الأمر في تقريرك، فاربطه بحقل جوال ولي الأمر.
       </p>
 
@@ -340,10 +345,10 @@ function MappingStep({
         {(Object.keys(MAPPING_LABELS) as MappingField[]).map((field) => (
           <div key={field} className="flex flex-wrap items-center gap-3">
             <span className="w-36 text-sm font-medium text-slate-700">
-              {field === "full_name" ? `اسم ${student}` : MAPPING_LABELS[field]}
+              {labels[field]}
             </span>
             <select
-              aria-label={`عمود ${field === "full_name" ? `اسم ${student}` : MAPPING_LABELS[field]}`}
+              aria-label={`عمود ${labels[field]}`}
               value={mapping[field] ?? ""}
               onChange={(e) =>
                 setMapping((prev) => ({
@@ -397,6 +402,8 @@ function PreviewStep({
 }) {
   const schoolId = useActiveSchoolId();
   const schoolType = useActiveSchoolType();
+  const studentNumber = `رقم ${studentLabel(schoolType, true)}`;
+  const students = studentPluralLabel(schoolType);
   const [category, setCategory] = useState(() =>
     (job.summary.errors ?? 0) > 0
       ? "ERROR"
@@ -480,8 +487,8 @@ function PreviewStep({
     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
       <h2 className="mb-3 font-bold">المعاينة والتحقق</h2>
       <p className="mb-4 text-sm leading-6 text-slate-600" data-testid="import-update-explanation">
-        يُطابق النظام رقم الطالب أولًا. الموجود يُحدَّث عند تغيّر الاسم أو بيانات ولي الأمر أو الرقم الأكاديمي،
-        ويُحفظ انتقال الصف أو الفصل في سجله. الخانات الاختيارية الفارغة لا تمحو البيانات الحالية،
+        يُطابق النظام {studentNumber} أولًا. يُحدَّث السجل عند تغيّر الاسم أو بيانات ولي الأمر أو الرقم الأكاديمي،
+        ويُحفظ انتقال الصف أو الفصل في السجل. الخانات الاختيارية الفارغة لا تمحو البيانات الحالية،
         والسجلات التي لا تتطابق أرقامها مع الملف لا تُحذف تلقائيًا.
       </p>
 
@@ -523,13 +530,13 @@ function PreviewStep({
       ) : canContinue && (
         <div className="mb-5 flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900" role="status">
           <ShieldCheck aria-hidden size={22} className="shrink-0" />
-          <p className="text-sm font-bold">اكتملت المراجعة. تُحفظ التغييرات في سجلات الطلاب بعد الاعتماد.</p>
+          <p className="text-sm font-bold">اكتملت المراجعة. تُحفظ التغييرات في سجلات {students} بعد الاعتماد.</p>
         </div>
       )}
 
       {(summary.auto_resolved_duplicates ?? 0) > 0 && (
         <p className="mb-4 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">
-          عالجت المنصة تلقائيًا {summary.auto_resolved_duplicates} من الصفوف المتطابقة تمامًا، وستُنشئ سجلًا واحدًا فقط لكل رقم طالب.
+          عالجت المنصة تلقائيًا {summary.auto_resolved_duplicates} من الصفوف المتطابقة تمامًا، وستُنشئ سجلًا واحدًا فقط لكل رقم مطابق.
         </p>
       )}
 
@@ -559,7 +566,7 @@ function PreviewStep({
       {rowsQuery.isSuccess && rowsQuery.data.results.length === 0 && <p className="mb-4 text-sm text-slate-600">لا توجد صفوف في هذه الفئة.</p>}
       {rowsQuery.isSuccess && rowsQuery.data.results.length > 0 && (
         <div className="mb-4">
-          <ImportTable headings={["الصف في الملف", "الاسم", "رقم الطالب", "الصف والفصل", "الحالة", "المعالجة"]}>
+          <ImportTable headings={["الصف في الملف", "الاسم", studentNumber, "الصف والفصل", "الحالة", "المعالجة"]}>
               {rowsQuery.data.results.map((row) => (
                 <tr key={row.row_number} role="row" className={importRowClass}>
                   <ImportCell label="الصف في الملف">
@@ -583,7 +590,7 @@ function PreviewStep({
                       </span>
                     )}
                   </ImportCell>
-                  <ImportCell label="رقم الطالب">
+                  <ImportCell label={studentNumber}>
                     <bdi dir="ltr">{row.data.national_id_masked || "—"}</bdi>
                   </ImportCell>
                   <ImportCell label="الصف والفصل">
@@ -683,6 +690,10 @@ function ImportRowCorrectionModal({
   onSubmit: (correction: ImportRowCorrection) => void;
   onReplace: () => void;
 }) {
+  const schoolType = useActiveSchoolType();
+  const student = studentLabel(schoolType, true);
+  const numberLabel = `رقم ${student} الصحيح`;
+  const nameLabel = `اسم ${student} الصحيح`;
   const requiresDocument = row.error_codes.some((code) =>
     ["INVALID_NATIONAL_ID", "MISSING_NATIONAL_ID", "MERGED_IDENTIFIER", "POSSIBLE_DUPLICATE"].includes(code));
   const needsStudentNumber = row.error_codes.includes("MISSING_IDENTITY") ||
@@ -721,7 +732,7 @@ function ImportRowCorrectionModal({
   return (
     <Modal
       title={`تصحيح الصف ${sourceRow}`}
-      description={row.data.source_sheet ? `الورقة ${row.data.source_sheet} · ${row.data.full_name || "الطالب"}` : row.data.full_name}
+      description={row.data.source_sheet ? `الورقة ${row.data.source_sheet} · ${row.data.full_name || student}` : row.data.full_name}
       onClose={onClose}
     >
       <div className="space-y-4">
@@ -731,14 +742,14 @@ function ImportRowCorrectionModal({
         )}
         {row.error_codes.includes("POSSIBLE_DUPLICATE") && (
           <p className="text-sm leading-6 text-slate-700">
-            قارن رقم الطالب مع السجل في قائمة الطلاب. أدخل رقم الطالب الصحيح بعد التحقق من صاحب الصف.
+            قارن رقم {student} مع السجل في قائمة {studentPluralLabel(schoolType)}. أدخل الرقم الصحيح بعد التحقق من الهوية.
           </p>
         )}
         {needsIdentity && (
           <label className="block text-sm font-bold text-slate-700">
-            رقم الطالب الصحيح {requiresDocument ? "*" : "(إن وجد)"}
+            {numberLabel} {requiresDocument ? "*" : "(إن وجد)"}
             <input
-              aria-label="رقم الطالب الصحيح"
+              aria-label={numberLabel}
               value={nationalId}
               onChange={(event) => setNationalId(event.target.value)}
               dir="ltr"
@@ -760,14 +771,14 @@ function ImportRowCorrectionModal({
               autoComplete="off"
               className="mt-2 h-11 w-full rounded-xl border border-slate-300 px-3"
             />
-            <span className="mt-1.5 block text-xs font-normal text-slate-500">يمكن تصحيحه أو إزالته إذا تكرر مع طالب آخر.</span>
+            <span className="mt-1.5 block text-xs font-normal text-slate-500">يمكن تصحيحه أو إزالته إذا تكرر في سجل آخر.</span>
           </label>
         )}
         {needsName && (
           <label className="block text-sm font-bold text-slate-700">
-            اسم الطالب الصحيح *
+            {nameLabel} *
             <input
-              aria-label="اسم الطالب الصحيح"
+              aria-label={nameLabel}
               value={fullName}
               onChange={(event) => setFullName(event.target.value)}
               className="mt-2 h-11 w-full rounded-xl border border-slate-300 px-3 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -925,8 +936,8 @@ function ResultStep({ job, onReplace }: { job: ImportJob; onReplace: () => void 
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
           <p className="font-bold">راجع {missingCount} سجلًا لم تتطابق أرقامها مع الملف</p>
           <p className="mt-1 text-sm">
-            قد يوجد الاسم نفسه في الملف بمعرّف مختلف. قارن الأرقام المقنّعة وسجل الطالب
-            قبل تغيير حالته؛ لا يعني عدم تطابق الرقم أنه غادر المدرسة.
+            قد يوجد الاسم نفسه في الملف بمعرّف مختلف. قارن الأرقام المقنّعة وسجل {studentLabel(schoolType, true)}
+            قبل تغيير الحالة. عدم تطابق الرقم وحده لا يثبت مغادرة المدرسة.
           </p>
           <Link to={`/students/inactive?filter=missing&import_job_id=${job.id}`} className="mt-3 inline-block">
             <Button variant="secondary">مراجعة السجلات غير المطابقة</Button>

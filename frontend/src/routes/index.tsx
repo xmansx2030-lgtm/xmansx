@@ -48,6 +48,10 @@ export const routes = [
         lazy: async () => ({ Component: (await import("@/features/parent/RegistrationPage")).RegistrationPage }),
       },
       {
+        path: "/parent/track",
+        lazy: async () => ({ Component: (await import("@/features/parent/RegistrationTrackingPage")).RegistrationTrackingPage }),
+      },
+      {
         path: "/parent/activate",
         lazy: async () => ({ Component: (await import("@/features/parent/ActivationPage")).ActivationPage }),
       },

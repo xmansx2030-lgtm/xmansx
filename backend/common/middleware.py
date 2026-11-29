@@ -9,6 +9,7 @@ from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 
+from accounts.parent_session import PARENT_ONLY_KEY
 from common.logging import request_id_var
 from operations.metrics import registry
 
@@ -93,6 +94,8 @@ class SessionActivityMiddleware:
         user = getattr(request, "user", None)
         session = getattr(request, "session", None)
         if session is None or user is None or not user.is_authenticated:
+            return response
+        if session.get(PARENT_ONLY_KEY) or request.path.startswith("/api/v1/parent/"):
             return response
 
         now = int(timezone.now().timestamp())

@@ -12,6 +12,7 @@ from students.models import (
     StudentEnrollment,
     StudentImportJob,
 )
+from students.services.imports.mapping import suggest_mapping
 from students.tasks import commit_student_import_job
 from tests.xlsx_helper import (
     build_noor_report_upload,
@@ -21,6 +22,21 @@ from tests.xlsx_helper import (
 )
 
 IMPORTS_URL = "/api/v1/student-imports/"
+
+
+def test_noor_mapping_suggests_girls_school_headers():
+    assert suggest_mapping(
+        ["هوية الطالبة", "اسم الطالبة الرباعي", "الصف", "فصل الطالبة", "الرقم الأكاديمي"]
+    ) == {
+        "national_id": 0,
+        "full_name": 1,
+        "grade": 2,
+        "section": 3,
+        "student_number": 4,
+        "department": None,
+        "guardian_name": None,
+        "guardian_mobile": None,
+    }
 
 
 @pytest.fixture

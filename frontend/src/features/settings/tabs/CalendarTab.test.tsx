@@ -26,6 +26,7 @@ type SemesterWrite = Pick<Semester, "name" | "sequence" | "start_date" | "end_da
 };
 
 const YEARS_PATH = "/api/v1/school/academic-years/";
+const SOURCE_PAGE = "https://www.moe.gov.sa/ar/education/academic-calendar";
 
 function makeSemester(overrides: Partial<Semester> = {}): Semester {
   return {
@@ -94,7 +95,7 @@ function installCalendarApi(initialYears: AcademicYear[], ministry?: MinistryCal
         return response(managerMe());
       }
       if (pathname === "/api/v1/school/ministry-calendar/" && method === "GET") {
-        return response(ministry ?? { source_url: "https://www.moe.gov.sa/ar/education/generaleducation/Pages/academicCalendar.aspx", profile: "UNCONFIRMED", scope_note: "", outcome: "", error_code: "", checked_at: null, succeeded_at: null, fingerprint: null, current_calendar: null, calendars: [] });
+        return response(ministry ?? { source_url: SOURCE_PAGE, profile: "UNCONFIRMED", scope_note: "", outcome: "", error_code: "", checked_at: null, succeeded_at: null, fingerprint: null, current_calendar: null, calendars: [] });
       }
 
       if (pathname === YEARS_PATH && method === "GET") {
@@ -232,14 +233,14 @@ async function renderCalendar(initialYears: AcademicYear[], ministry?: MinistryC
 
 function ministryStatus(): MinistryCalendarStatus {
   return {
-    source_url: "https://www.moe.gov.sa/ar/education/generaleducation/Pages/academicCalendar.aspx",
+    source_url: SOURCE_PAGE,
     profile: "NATIONAL", scope_note: "مدرسة حكومية مطابقة", outcome: "APPLIED",
     error_code: "", checked_at: "2026-10-07T06:00:00Z", succeeded_at: "2026-10-07T06:00:00Z", fingerprint: "a".repeat(64), calendars: [],
     current_calendar: {
       name: "2026/2027", status: "READY", missing: [], problems: [],
       dates: { year_start: "2026-08-23", year_end: "2027-06-24", semester_1_start: "2026-08-23", semester_1_end: "2027-01-07", semester_2_start: "2027-01-17", semester_2_end: "2027-06-24" },
       evidence: {
-        semester_2_start: { id: "319", title: "إجازة منتصف العام الدراسي", date: "2027-01-17", source_date: "2027-01-08", basis: "CALCULATED", offset_days: 9, rule: "MIDYEAR_PLUS_9_DAYS_V1", url: "https://www.moe.gov.sa/ar/education/generaleducation/DataSources/AcademicCalendar.aspx?Year=1448" },
+        semester_2_start: { id: "319", title: "إجازة منتصف العام الدراسي", date: "2027-01-17", source_date: "2027-01-08", basis: "CALCULATED", offset_days: 9, rule: "MIDYEAR_PLUS_9_DAYS_V1", url: SOURCE_PAGE },
       },
     },
   };
@@ -276,6 +277,18 @@ describe("CalendarTab", () => {
   it("shows an enrollment readiness explanation when the new year cannot yet activate", async () => {
     await renderCalendar([makeYear()], { ...ministryStatus(), outcome: "ENROLLMENTS_NOT_READY" });
     expect(await screen.findByText(/ينتظر التفعيل اكتمال قيود الطلاب/)).toBeInTheDocument();
+  });
+
+  it("shows the current year as applied alongside the upcoming year conflict", async () => {
+    await renderCalendar([makeYear()], {
+      ...ministryStatus(),
+      upcoming_conflicts: [
+        { name: "2027/2028", start_date: "2027-08-22", code: "CALENDAR_EXISTING_DATES_CONFLICT" },
+      ],
+    });
+    const source = await screen.findByRole("region", { name: "مصدر التقويم الدراسي" });
+    expect(within(source).getByText("التقويم الرسمي مطبق، والتفعيل يعمل تلقائيًا.")).toBeInTheDocument();
+    expect(within(source).getByRole("alert")).toHaveTextContent("2027/2028");
   });
 
   it("creates and activates the first year and semester atomically in their POST bodies", async () => {

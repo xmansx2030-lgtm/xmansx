@@ -30,7 +30,7 @@ def _workload(make_school, make_user):
     relations = []
     environments = []
     for school_index, count in enumerate((3, 1, 1)):
-        school = make_school(f"مدرسة قياس مستقلة {school_index}")
+        school = make_school(f"مدرسة قياس مستقلة {school_index}", parent_portal=True)
         env = setup_attendance_env(school, students_count=count + 1)
         environments.append(env)
         for student in env["students"][:count]:

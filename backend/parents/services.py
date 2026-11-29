@@ -9,7 +9,7 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
-from django.db.models import F
+from django.db.models import Exists, F, OuterRef
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
@@ -34,7 +34,8 @@ from parents.security import contact_hash, decrypt_value, encrypt_value, mobile_
 from schools.models import School, SchoolStatus
 from students.models import Student
 from subscriptions.access import FULL, get_school_access_mode
-from subscriptions.entitlements import require_feature
+from subscriptions.entitlements import parent_portal_enabled, require_feature
+from subscriptions.models import EntitlementKey
 
 GENERIC_RECEIPT = "تم استلام طلبك، وستقوم المدرسة بمراجعته."
 ACCESS_FIELDS = (
@@ -90,14 +91,16 @@ def registration_config(token):
         raise ApiError("REGISTRATION_UNAVAILABLE", "التسجيل غير متاح حالياً.", status_code=404)
     with tenant_context(school_id=item["school_id"]):
         school = School.objects.filter(id=item["school_id"], status=SchoolStatus.ACTIVE).first()
-        if school is None or get_school_access_mode(school) != FULL:
+        if (
+            school is None
+            or not parent_portal_enabled(school)
+            or get_school_access_mode(school) != FULL
+        ):
             raise ApiError("REGISTRATION_UNAVAILABLE", "التسجيل غير متاح حالياً.", status_code=404)
-        require_feature(school, "PARENT_PORTAL")
         return school
 
 
 def submit_registration(*, school, data, user=None, request=None):
-    require_feature(school, "PARENT_PORTAL")
     from accounts.mobile import mask_mobile
     from parents.email_recovery_services import (
         mask_recovery_email,
@@ -109,6 +112,7 @@ def submit_registration(*, school, data, user=None, request=None):
     receipt = secrets.token_urlsafe(32)
     with tenant_context(school_id=school.id), transaction.atomic():
         lock_parent_school(school.id)
+        require_feature(school, EntitlementKey.PARENT_PORTAL)
         # Duplicate and unmatched submissions receive identical public output.
         try:
             with transaction.atomic():
@@ -157,12 +161,69 @@ def receipt_status(receipt: str, *, applicant_note=None):
     with tenant_context(school_id=index["school_id"]), transaction.atomic():
         lock_parent_school(index["school_id"])
         item = GuardianRegistrationRequest.objects.select_for_update().get(id=index["id"])
-        require_feature(item.school, "PARENT_PORTAL")
+        if not parent_portal_enabled(item.school):
+            return {"status": "PENDING", "message": GENERIC_RECEIPT}
         if applicant_note and item.status == RegistrationStatus.NEEDS_INFO:
             item.applicant_note = applicant_note
             item.status = RegistrationStatus.PENDING
             item.save(update_fields=["applicant_note", "status", "updated_at"])
-        return {"status": item.status, "message": item.decision_reason or GENERIC_RECEIPT}
+        result = {"status": item.status, "message": item.decision_reason or GENERIC_RECEIPT}
+        if item.status == RegistrationStatus.APPROVED:
+            result.update(_receipt_activation_delivery(item))
+        return result
+
+
+def _receipt_activation_delivery(item):
+    activation = (
+        GuardianActivation.objects.filter(request_id=item.id, school_id=item.school_id)
+        .select_related("student", "school")
+        .order_by("-id")
+        .first()
+    )
+    delivery = activation_delivery_stage(activation)
+    if delivery in {"EXPIRED", "UNAVAILABLE"} or activation is None:
+        return {"activation_delivery": delivery}
+    try:
+        _validate_activation(activation, item, activation.student, activation.school)
+    except ApiError:
+        return {"activation_delivery": "UNAVAILABLE"}
+    details = {"activation_delivery": delivery}
+    last4 = item.mobile_masked[-4:]
+    if (
+        delivery in {"SENT", "UNKNOWN", "WHATSAPP"}
+        and len(last4) == 4 and last4.isascii() and last4.isdigit()
+    ):
+        details["mobile_last4"] = last4
+    return details
+
+
+def activation_delivery_stage(activation):
+    if activation is None or activation.revoked_at or activation.used_at:
+        return "UNAVAILABLE"
+    now = timezone.now()
+    if activation.expires_at <= now:
+        return "EXPIRED"
+    if activation.delivery_status == "SENDING":
+        return "UNKNOWN" if activation.updated_at < now - timedelta(minutes=5) else "PENDING"
+    return activation.delivery_status
+
+
+def registrations_for_review(school):
+    return (
+        GuardianRegistrationRequest.objects.filter(school=school)
+        .select_related("student")
+        .annotate(awaiting_custody_review=Exists(CustodyReview.objects.filter(
+            school=school, registration_id=OuterRef("pk"), status=CustodyReview.Status.PENDING,
+        )))
+    )
+
+
+def registration_queue_payload(item, activation):
+    payload = registration_payload(item)
+    payload["awaiting_custody_review"] = item.awaiting_custody_review
+    if item.status == RegistrationStatus.APPROVED and not payload["needs_reapproval"]:
+        payload["activation_delivery"] = activation_delivery_stage(activation)
+    return payload
 
 
 def registration_payload(item):
@@ -186,7 +247,7 @@ def registration_payload(item):
 
 
 def registration_review(*, school, request_id):
-    item = GuardianRegistrationRequest.objects.filter(school=school, id=request_id).first()
+    item = registrations_for_review(school).filter(id=request_id).first()
     if item is None:
         raise ApiError("NOT_FOUND", "المورد المطلوب غير موجود.", status_code=404)
     student = Student.objects.filter(
@@ -213,8 +274,16 @@ def registration_review(*, school, request_id):
         if student
         else []
     )
+    activations = list(
+        GuardianActivation.objects.filter(school=school, request=item).order_by("-id")[:10]
+    )
+    contact_matches = bool(student and normalized_contact(student.guardian_mobile) == mobile)
     return {
-        "request": {**registration_payload(item), "mobile": mobile},
+        "request": {
+            **registration_queue_payload(item, activations[0] if activations else None),
+            "mobile": mobile,
+            "whatsapp_available": bool(item.contact_bound and contact_matches),
+        },
         "student_match": {
             "id": student.id,
             "full_name": student.full_name,
@@ -222,6 +291,7 @@ def registration_review(*, school, request_id):
             "guardian_name": student.guardian_name,
             "guardian_mobile": student.guardian_mobile,
             "contact_revision": student.guardian_contact_revision,
+            "contact_matches": contact_matches,
         }
         if student
         else None,
@@ -240,9 +310,7 @@ def registration_review(*, school, request_id):
                 "used_at": activation.used_at.isoformat() if activation.used_at else None,
                 "revoked_at": activation.revoked_at.isoformat() if activation.revoked_at else None,
             }
-            for activation in GuardianActivation.objects.filter(
-                school=school, request=item
-            ).order_by("-created_at")[:10]
+            for activation in activations
         ],
     }
 
@@ -256,12 +324,34 @@ def _require_staff(school, membership):
         raise ApiError("PERMISSION_DENIED", "ليست لديك صلاحية لتنفيذ الإجراء.", status_code=403)
 
 
+def _whatsapp_recipient(student, request_mobile, *, contact_bound):
+    if not contact_bound or not request_mobile or (
+        request_mobile != normalized_contact(student.guardian_mobile)
+    ):
+        raise ApiError(
+            "WHATSAPP_CONTACT_REQUIRED",
+            "يتطلب واتساب ربط الطلب برقم التواصل المطابق للسجل المدرسي.",
+        )
+    return request_mobile
+
+
+def _prepared_activation(token, delivery, recipient=""):
+    result = {
+        "activation_url": portal_url(f"/parent/activate#token={quote(token)}"),
+        "delivery_status": delivery,
+    }
+    if delivery == "WHATSAPP":
+        result["activation_recipient_mobile"] = recipient
+    return result
+
+
 def decide_registration(
     *, school, membership, request_id, data, request=None, custody_confirmed=False
 ):
     _require_staff(school, membership)
     require_feature(school, "PARENT_PORTAL")
     raw_token = None
+    recipient = ""
     with transaction.atomic():
         lock_parent_school(school.id)
         student = None
@@ -306,6 +396,10 @@ def decide_registration(
             if student.national_id_lookup_hash != item.identifier_hash:
                 raise ApiError("STUDENT_IDENTIFIER_MISMATCH", "الطالب لا يطابق معرف الطلب.")
             mobile = decrypt_value(item.mobile_encrypted)
+            if data["delivery"] == "WHATSAPP":
+                recipient = _whatsapp_recipient(
+                    student, mobile, contact_bound=data["contact_bound"],
+                )
             if data["contact_bound"] and mobile != normalized_contact(student.guardian_mobile):
                 raise ApiError("CONTACT_MISMATCH", "تحقق مستقلاً من الصفة عند اختلاف رقم نور.")
             policy = data.get("access_policy", {})
@@ -362,7 +456,9 @@ def decide_registration(
                     )
                     if data["delivery"] == "EMAIL" else settings.PARENT_ACTIVATION_TTL_SECONDS
                 )),
-                delivery_status="MANUAL" if data["delivery"] == "MANUAL" else "PENDING",
+                delivery_status=(
+                    data["delivery"] if data["delivery"] in {"MANUAL", "WHATSAPP"} else "PENDING"
+                ),
                 delivery_channel=data["delivery"],
                 email_hash=item.email_hash if data["delivery"] == "EMAIL" else "",
             )
@@ -392,10 +488,8 @@ def decide_registration(
         )
     result = {"request": registration_payload(item)}
     if raw_token:
-        url = portal_url(f"/parent/activate#token={quote(raw_token)}")
-        if data["delivery"] == "MANUAL":
-            result["activation_url"] = url
-            result["delivery_status"] = "MANUAL"
+        if data["delivery"] in {"MANUAL", "WHATSAPP"}:
+            result.update(_prepared_activation(raw_token, data["delivery"], recipient))
         elif data["delivery"] == "EMAIL":
             result["delivery_status"] = "PENDING"
         elif custody_confirmed:
@@ -521,6 +615,8 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
     if len(data.get("verification_note", "").strip()) < 10:
         raise ApiError("VERIFICATION_REQUIRED", "وثّق التحقق قبل إعادة إصدار التفعيل.")
     portal_url("/parent/activate")
+    delivery = data.get("delivery", "EMAIL")
+    recipient = ""
     with transaction.atomic():
         lock_parent_school(school.id)
         student = Student.objects.select_for_update().get(id=index["student_id"], school=school)
@@ -535,11 +631,14 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
             raise ApiError(
                 "ACTIVATION_INVALID", "يلزم مراجعة الطلب واعتماده مجدداً.", status_code=409
             )
+        if delivery == "WHATSAPP":
+            recipient = _whatsapp_recipient(
+                student, decrypt_value(item.mobile_encrypted), contact_bound=item.contact_bound,
+            )
         GuardianActivation.objects.filter(
             request=item, used_at__isnull=True, revoked_at__isnull=True
         ).update(revoked_at=timezone.now())
         token = secrets.token_urlsafe(32)
-        delivery = data.get("delivery", "EMAIL")
         activation = GuardianActivation.objects.create(
             school=school,
             student=student,
@@ -553,7 +652,7 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
                 )
                 if delivery == "EMAIL" else settings.PARENT_ACTIVATION_TTL_SECONDS
             )),
-            delivery_status="MANUAL" if delivery == "MANUAL" else "PENDING",
+            delivery_status=delivery if delivery in {"MANUAL", "WHATSAPP"} else "PENDING",
             delivery_channel=delivery,
             email_hash=item.email_hash if delivery == "EMAIL" else "",
         )
@@ -569,11 +668,8 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
             target_type="GuardianActivation",
             target_id=activation.id,
         )
-    if delivery == "MANUAL":
-        return {
-            "activation_url": portal_url(f"/parent/activate#token={quote(token)}"),
-            "delivery_status": "MANUAL",
-        }
+    if delivery in {"MANUAL", "WHATSAPP"}:
+        return _prepared_activation(token, delivery, recipient)
     if delivery == "EMAIL":
         return {"delivery_status": "PENDING"}
     return {

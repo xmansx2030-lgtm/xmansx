@@ -57,7 +57,11 @@ export function ManagerTasksPage() {
   const activeGroup = GROUPS.find(({ id }) => id === params.get("group"))?.id ?? "";
   const schoolType = me?.active_school?.school_type;
   const students = studentPluralLabel(schoolType);
-  const navigation = schoolNavigation(me?.roles.filter((role) => role === "SCHOOL_MANAGER") ?? [], me?.capabilities ?? []);
+  const navigation = schoolNavigation(
+    me?.roles.filter((role) => role === "SCHOOL_MANAGER") ?? [],
+    me?.capabilities ?? [],
+    me?.school_parent_portal_enabled === true,
+  );
   const tasks: Task[] = navigation.filter(({ to }) => to !== MANAGER_TASKS_PATH && to !== "/settings").map((item) => ({
     ...item,
     label: schoolNavigationLabel(item, schoolType),

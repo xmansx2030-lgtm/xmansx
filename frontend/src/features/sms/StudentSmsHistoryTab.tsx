@@ -6,7 +6,7 @@ import { Pagination } from "@/components/Pagination";
 import { Spinner } from "@/components/Spinner";
 import { schoolScopedKey } from "@/features/auth/useMe";
 import { getStudentSmsHistory, PROVIDER_LABELS, type AbsenceSmsStatus } from "@/features/sms/api";
-import { useActiveSchoolId, useSettingsQuery } from "@/features/settings/hooks";
+import { useActiveSchoolId, useActiveSchoolType, useSettingsQuery } from "@/features/settings/hooks";
 
 const STATUS_LABELS: Record<AbsenceSmsStatus, string> = {
   QUEUED: "بانتظار الإرسال",
@@ -34,6 +34,7 @@ function formatDateTime(value: string, timezone: string) {
 
 export function StudentSmsHistoryTab({ studentId }: { studentId: number }) {
   const schoolId = useActiveSchoolId();
+  const schoolType = useActiveSchoolType();
   const settings = useSettingsQuery();
   const [page, setPage] = useState(1);
   const history = useQuery({
@@ -54,7 +55,7 @@ export function StudentSmsHistoryTab({ studentId }: { studentId: number }) {
         <p className="mt-1">يعرض السجل جميع الأيام، بغض النظر عن فترة الحضور المختارة. قبول المزود للرسالة لا يؤكد وصولها إلى جوال ولي الأمر.</p>
       </div>
       {rows.length === 0 ? (
-        <p className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">لا توجد رسائل غياب نصية مسجلة لهذا الطالب.</p>
+        <p className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">لا توجد رسائل غياب نصية مسجلة {schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}.</p>
       ) : rows.map((row) => (
         <article key={row.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">

@@ -10,6 +10,8 @@ import {
   type StudentMergePreview,
   type StudentRow,
 } from "@/features/students/api";
+import type { SchoolType } from "@/types/auth";
+import { studentLabel } from "@/utils/roles";
 
 function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : "تعذر إتمام العملية. حاول مرة أخرى.";
@@ -17,15 +19,16 @@ function errorMessage(error: unknown) {
 
 export function StudentMergeDialog({
   rows,
-  studentLabel,
+  schoolType,
   onClose,
   onMerged,
 }: {
   rows: StudentRow[];
-  studentLabel: string;
+  schoolType: SchoolType;
   onClose: () => void;
   onMerged: (targetId: number, count: number) => void;
 }) {
+  const student = studentLabel(schoolType, true);
   const [targetId, setTargetId] = useState(rows[0]?.id ?? 0);
   const [preview, setPreview] = useState<StudentMergePreview | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -43,13 +46,13 @@ export function StudentMergeDialog({
 
   return (
     <Modal
-      title="دمج سجلات الطالب"
-      description={`راجع السجلات المحددة واختر الرقم الذي سيبقى ملف ${studentLabel} المعتمد. لن يتم أي تغيير قبل المعاينة والتأكيد.`}
+      title={`دمج سجلات ${student}`}
+      description={`راجع السجلات المحددة واختر الرقم المعتمد في ملف ${student}. يُنفّذ الدمج بعد المعاينة والتأكيد.`}
       onClose={onClose}
     >
       <div className="space-y-5 text-sm">
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 leading-6 text-amber-950">
-          تأكد من الهوية ورقم الطالب وسجل الحضور. تطابق الاسم وحده لا يثبت أن السجلات تخص الشخص نفسه.
+          تأكد من الهوية ورقم {student} وسجل الحضور. تطابق الاسم وحده لا يثبت أن السجلات تخص الشخص نفسه.
         </div>
         <fieldset className="space-y-2">
           <legend className="mb-2 font-bold text-slate-900">السجل الذي سيبقى معتمدًا</legend>
@@ -75,7 +78,7 @@ export function StudentMergeDialog({
               <span className="min-w-0">
                 <strong className="block text-slate-900">{row.full_name}</strong>
                 <span className="block text-slate-700">
-                  رقم الطالب <span dir="ltr" className="inline-block font-semibold">{row.national_id_masked}</span>
+                  رقم {student} <span dir="ltr" className="inline-block font-semibold">{row.national_id_masked}</span>
                   {row.student_number ? ` · الرقم الأكاديمي ${row.student_number}` : ""}
                 </span>
                 <span className="block text-slate-600">{row.grade?.name ?? "بلا صف"} / {row.section?.name ?? "بلا فصل"}{row.section?.department ? ` / ${row.section.department}` : ""}</span>
@@ -150,7 +153,7 @@ export function StudentMergeDialog({
                     onChange={(event) => setConfirmed(event.target.checked)}
                     className="mt-1 size-4"
                   />
-                  <span>راجعت الأرقام والحضور وأؤكد أن هذه السجلات تخص {studentLabel} نفسه، وأن الرقم المختار هو المعتمد.</span>
+                  <span>راجعت الأرقام والحضور وأؤكد أن هذه السجلات تخص {student} {schoolType === "GIRLS" ? "نفسها" : "نفسه"}، وأن الرقم المختار هو المعتمد.</span>
                 </label>
                 <Button
                   fullWidth

@@ -326,6 +326,8 @@ def test_warning_list_filters_and_no_national_id(role_client, env):  # noqa: F81
 
 @pytest.mark.django_db
 def test_warning_history_export_uses_the_same_filters_and_includes_every_page(role_client, env):
+    env["school"].school_type = "GIRLS"
+    env["school"].save(update_fields=["school_type"])
     student = env["students"][0]
     absence_days(env, student, 3)
     active = issue(env, student, ABSENCE, WarningLevel.LEVEL_1)
@@ -354,6 +356,7 @@ def test_warning_history_export_uses_the_same_filters_and_includes_every_page(ro
     assert "no-store" in response["Cache-Control"]
     workbook = load_workbook(BytesIO(response.content), read_only=False)
     sheet = workbook.active
+    assert sheet["B3"].value == "اسم الطالبة"
     rows = list(sheet.iter_rows(min_row=4, values_only=True))
     assert sheet.sheet_view.rightToLeft
     assert [row[0] for row in rows] == [row.id for row in reversed(history)]

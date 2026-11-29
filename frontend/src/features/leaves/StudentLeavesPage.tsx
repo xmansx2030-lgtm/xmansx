@@ -279,7 +279,7 @@ function LeaveForm({ today, schoolType, onClose, onCreated }: { today: string; s
     if (leaveDate > today) { setError("اختر تاريخ اليوم أو تاريخًا سابقًا."); return; }
     if (!custodyReady) { setError("أكد مراجعة تعليمات الحضانة والاستلام."); return; }
     if (managedPickup && !pickup.data?.options.some((option) => String(option.id) === pickupId)) {
-      setError("اختر مستلمًا مخوّلًا لهذا الطالب.");
+      setError(`اختر مستلمًا مخوّلًا ${schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}.`);
       return;
     }
     if (!managedPickup && recipientIdLast4 && !/^\d{4}$/.test(recipientIdLast4)) {
@@ -302,7 +302,7 @@ function LeaveForm({ today, schoolType, onClose, onCreated }: { today: string; s
           dateInput.current?.focus();
         }} onClear={() => { setStudent(null); setPickupId(""); setCheckPickup(false); setCustodyAcknowledgement(undefined); }} />
         {custodyRequired && <Alert tone="warning" title="مراجعة الحضانة قبل الاستئذان">
-          راجع تعليمات المدرسة المعتمدة واختر المستلم المخوّل لهذا الطالب.
+          راجع تعليمات المدرسة المعتمدة واختر المستلم المخوّل {schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}.
           <label className="mt-2 flex min-h-10 items-center gap-2">
             <input type="checkbox" disabled={!custodyRevision || !pickupId || pickup.isFetching || pickup.isError}
               checked={custodyRevision > 0 && custodyAcknowledgement === custodyRevision}
@@ -332,7 +332,7 @@ function LeaveForm({ today, schoolType, onClose, onCreated }: { today: string; s
               </select>
             </label>
           )}
-          {pickup.isSuccess && !pickup.data.options.length && <Alert tone="warning" title="لا يوجد مستلم مخوّل لهذا الطالب">تراجع إدارة المدرسة صلاحيات الاستلام.</Alert>}
+          {pickup.isSuccess && !pickup.data.options.length && <Alert tone="warning" title={`لا يوجد مستلم مخوّل ${schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}`}>تراجع إدارة المدرسة صلاحيات الاستلام.</Alert>}
         </div> : <details ref={recipientDetails} className="group rounded-xl border border-slate-200 bg-slate-50">
           <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3 text-sm font-bold text-slate-800 focus-visible:outline-2 focus-visible:outline-teal-700 [&::-webkit-details-marker]:hidden">
             <span className="inline-flex flex-wrap items-center gap-2"><UserRoundCheck aria-hidden size={17} /> بيانات المستلم <span className="font-normal text-slate-600">اختيارية</span></span>

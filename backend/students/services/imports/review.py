@@ -101,7 +101,7 @@ def correct_row(
                 validation.normalize_import_national_id(corrections["national_id"])
             )
         except ValidationError as exc:
-            raise ApiError("INVALID_NATIONAL_ID", "رقم الطالب غير صالح.") from exc
+            raise ApiError("INVALID_NATIONAL_ID", "رقم الوثيقة غير صالح.") from exc
         row.national_id_encrypted = encrypt_national_id(national_id)
         row.national_id_hash = national_id_lookup_hash(national_id)
         data["national_id_masked"] = mask_national_id(national_id)
@@ -120,7 +120,7 @@ def correct_row(
     if "full_name" in corrections:
         full_name = normalize_text(corrections["full_name"])
         if len(full_name) < 2:
-            raise ApiError("VALIDATION_ERROR", "أدخل اسم الطالب الصحيح.")
+            raise ApiError("VALIDATION_ERROR", "أدخل الاسم الكامل الصحيح.")
         data["full_name"] = full_name
         errors.discard("MISSING_NAME")
         changed_fields.append("full_name")

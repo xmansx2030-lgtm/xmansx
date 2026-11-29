@@ -39,6 +39,7 @@ class SchoolCalendarPolicy(TimestampedModel):
     scope_note = models.CharField(max_length=500, blank=True, default="")
     checked_at = models.DateTimeField(null=True)
     outcome = models.CharField(max_length=80, blank=True, default="")
+    upcoming_conflicts = models.JSONField(default=list, blank=True)
 
     class Meta:
         verbose_name = "نطاق تقويم المدرسة"

@@ -12,6 +12,7 @@ const labels: Record<ActivationDeliveryStatus, string> = {
   FAILED: "تعذر إرسال رسالة التفعيل",
   UNKNOWN: "نتيجة إرسال التفعيل غير مؤكدة",
   MANUAL: "صدر رابط للتسليم الموثق",
+  WHATSAPP: "رابط التفعيل جاهز لواتساب",
 };
 
 export function ActivationDeliveryResult({
@@ -33,6 +34,8 @@ export function ActivationDeliveryResult({
           ? "قبول المزود للإرسال لا يؤكد وصول الرسالة أو تفعيل الحساب."
           : status === "MANUAL"
             ? "سلم الرابط فقط لصاحب الصفة الذي جرى التحقق منه، ثم تابِع تفعيل الحساب."
+            : status === "WHATSAPP"
+              ? "افتح المحادثة الخاصة بالرقم المدرسي ثم اضغط «إرسال» داخل واتساب."
             : "تابِع نتيجة التسليم قبل إصدار تفعيل آخر."}
     </Alert>
   );

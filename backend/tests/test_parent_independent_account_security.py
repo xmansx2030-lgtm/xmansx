@@ -200,7 +200,7 @@ def test_platform_password_reset_confirmation_cannot_replace_guardian_ownership_
     make_school, make_user, make_membership, status, platform_role
 ):
     employment_school = make_school("مدرسة عمل المدير")
-    family_school = make_school("مدرسة الأبناء المستقلة")
+    family_school = make_school("مدرسة الأبناء المستقلة", parent_portal=True)
     owner = make_user("0550089001")
     operator = make_user("0550089002", is_superuser=platform_role == "OWNER")
     if platform_role != "OWNER":
@@ -259,7 +259,7 @@ def test_platform_ordinary_manager_password_reset_remains_available(
 def test_baseline_student_insert_omits_revision_and_contact_guard_still_runs(
     make_school, make_user
 ):
-    school = make_school("مدرسة توافق التطبيق السابق")
+    school = make_school("مدرسة توافق التطبيق السابق", parent_portal=True)
     owner = make_user("0550089001")
     approver = make_user("0550089002")
     historical_student = _student(school, historical=True)
@@ -318,7 +318,7 @@ def test_existing_employee_activates_three_schools_under_real_rls_without_identi
     original_hash = owner.password
     fixtures = []
     for index in range(3):
-        school = make_school(f"مدرسة الحساب المختلط {index + 1}")
+        school = make_school(f"مدرسة الحساب المختلط {index + 1}", parent_portal=True)
         manager = make_user(f"055008903{index}")
         make_membership(manager, school, ["SCHOOL_MANAGER"])
         attendance = setup_attendance_env(school, students_count=1)

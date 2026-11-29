@@ -2,7 +2,7 @@
 
 from django.conf import settings
 from django.contrib.auth import login
-from django.db.models import Avg, Count, F, Q
+from django.db.models import Avg, Count, F, Prefetch, Q
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
 from drf_spectacular.utils import extend_schema
@@ -12,17 +12,18 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.api.serializers import build_me_payload
+from accounts.parent_session import renew_parent_session, reset_parent_session_after_login
 from audit.services import client_ip, record_event
 from common.errors import ApiError
 from common.pagination import DefaultPagination
 from common.tenant_rls import tenant_context
-from memberships.api_base import SchoolScopedAPIView
 from memberships.models import SchoolRole
 from memberships.selectors import active_memberships_for_user, invited_memberships_for_user
 from parents import selectors, services
 from parents import serializers as output
 from parents.access import (
     ParentAPIView,
+    ParentPortalStaffView,
     owned_relation_index,
     parent_school_read,
     parent_scope,
@@ -31,9 +32,11 @@ from parents.access import (
 from parents.custody import custody_payload, resolve_custody
 from parents.models import (
     CustodyReview,
+    GuardianActivation,
     GuardianRegistrationRequest,
     GuardianStudentRelation,
     ParentRegistrationConfig,
+    RegistrationStatus,
 )
 from parents.rate_limit import consume
 from parents.serializers import (
@@ -49,6 +52,7 @@ from parents.serializers import (
     SettingsSerializer,
     TokenSerializer,
 )
+from subscriptions.entitlements import parent_portal_enabled
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -105,7 +109,8 @@ class ReceiptView(APIView):
             services.receipt_status(
                 serializer.validated_data["receipt_token"],
                 applicant_note=serializer.validated_data.get("applicant_note"),
-            )
+            ),
+            headers={"Cache-Control": "private, no-store"},
         )
 
 
@@ -116,23 +121,24 @@ class OwnRegistrationsView(ParentAPIView):
 
         page = DefaultPagination()
         with tenant_context(user_id=request.user.id):
-            queryset = (
-                GuardianRegistrationRequest.objects.filter(
-                    requested_by=request.user,
-                )
-                .order_by("-created_at", "-id")
-                .values("id", "school_id", "status", "created_at", "decision_reason")
+            queryset = GuardianRegistrationRequest.objects.filter(
+                requested_by=request.user,
             )
-            rows = page.paginate_queryset(queryset, request, view=self)
-        names = {}
-        for school_id in {row["school_id"] for row in rows}:
-            with tenant_context(school_id=school_id, user_id=request.user.id):
-                names[school_id] = (
-                    School.objects.filter(id=school_id).values_list("name", flat=True).first()
-                )
-        return page.get_paginated_response(
-            [{**row, "school_name": names[row["school_id"]] or "المدرسة"} for row in rows]
-        )
+            names = {}
+            for school_id in queryset.order_by().values_list("school_id", flat=True).distinct():
+                with tenant_context(school_id=school_id, user_id=request.user.id):
+                    school = School.objects.filter(id=school_id).first()
+                    if school and parent_portal_enabled(school):
+                        names[school_id] = school.name
+            rows = page.paginate_queryset(
+                queryset.filter(school_id__in=names).order_by("-created_at", "-id")
+                .values("id", "school_id", "status", "created_at", "decision_reason"),
+                request,
+                view=self,
+            )
+        return page.get_paginated_response([
+            {**row, "school_name": names[row["school_id"]] or "المدرسة"} for row in rows
+        ])
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -168,11 +174,21 @@ class ActivationView(APIView):
             memberships = list(active_memberships_for_user(account))
             active_id = request.session.get("active_school_id")
             active = next((m for m in memberships if m.school_id == active_id), None)
-            return Response(
-                build_me_payload(
-                    account, memberships, active, invited_memberships_for_user(account)
-                )
+            payload = build_me_payload(
+                account, memberships, active, invited_memberships_for_user(account)
             )
+            reset_parent_session_after_login(request.session, payload)
+            return Response(payload)
+
+
+class ParentSessionView(ParentAPIView):
+    @extend_schema(responses=output.ParentSessionSerializer)
+    def get(self, request):
+        return Response({"remaining_ms": request.parent_session_remaining_ms})
+
+    @extend_schema(request=None, responses=output.ParentSessionSerializer)
+    def post(self, request):
+        return Response({"remaining_ms": renew_parent_session(request.session)})
 
 
 class ChildrenView(ParentAPIView):
@@ -273,8 +289,7 @@ class HistoryView(ParentAPIView):
             return Response(selectors.child_history(relation, **serializer.validated_data))
 
 
-class ParentStaffView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class ParentStaffView(ParentPortalStaffView):
     read_roles = (SchoolRole.SCHOOL_MANAGER, SchoolRole.VICE_PRINCIPAL)
     write_roles = read_roles
     serializer_class = ResponseSerializer
@@ -389,16 +404,35 @@ class StaffRegistrationListView(ParentStaffView):
         operation_id="staff_parent_registrations_list", responses=output.RegistrationPageSerializer
     )
     def get(self, request):
-        queryset = (
-            GuardianRegistrationRequest.objects.filter(school=request.school)
-            .select_related("student")
-            .order_by("-created_at")
+        queryset = services.registrations_for_review(request.school).order_by("-created_at", "-id")
+        status = request.query_params.get("status")
+        if status == "REVIEW":
+            queryset = queryset.filter(awaiting_custody_review=False).filter(
+                Q(status=RegistrationStatus.PENDING)
+                | (
+                    Q(status=RegistrationStatus.APPROVED, student__isnull=False)
+                    & ~Q(custody_revision=F("student__custody_revision"))
+                )
+            )
+        elif status == "CUSTODY":
+            queryset = queryset.filter(awaiting_custody_review=True)
+        elif status:
+            queryset = queryset.filter(status=status)
+        queryset = queryset.prefetch_related(
+            Prefetch(
+                "activations",
+                queryset=GuardianActivation.objects.filter(school=request.school).order_by("-id")[:1],
+                to_attr="latest_activations",
+            ),
         )
-        if request.query_params.get("status"):
-            queryset = queryset.filter(status=request.query_params["status"])
         page = DefaultPagination()
         result = page.paginate_queryset(queryset, request, view=self)
-        return page.get_paginated_response([services.registration_payload(item) for item in result])
+        return page.get_paginated_response([
+            services.registration_queue_payload(
+                item, item.latest_activations[0] if item.latest_activations else None,
+            )
+            for item in result
+        ])
 
 
 class StaffRegistrationView(ParentStaffView):
@@ -430,7 +464,9 @@ class StaffRegistrationDecisionView(ParentStaffView):
 
 
 class ActivationReissueSerializer(serializers.Serializer):
-    delivery = serializers.ChoiceField(choices=["EMAIL", "SMS", "MANUAL"], default="EMAIL")
+    delivery = serializers.ChoiceField(
+        choices=output.REGISTRATION_DELIVERY_CHANNELS, default="EMAIL"
+    )
     verification_note = serializers.CharField(min_length=10, max_length=600)
 
 

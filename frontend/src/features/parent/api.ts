@@ -241,6 +241,9 @@ export interface ParentSettings {
 }
 export interface Registration {
   needs_reapproval?: boolean;
+  awaiting_custody_review?: boolean;
+  activation_delivery?: RegistrationActivationStage;
+  whatsapp_available?: boolean;
   id: number;
   name: string;
   mobile: string;
@@ -260,6 +263,7 @@ export interface StudentMatch {
   section_name?: string;
   guardian_mobile_masked?: string;
   guardian_name?: string;
+  contact_matches?: boolean;
 }
 export interface RegistrationDetail {
   request: Registration;
@@ -274,7 +278,13 @@ export interface RegistrationDetail {
   activations: ActivationDeliveryRecord[];
 }
 export type ActivationDeliveryStatus =
-  "PENDING" | "SENDING" | "SENT" | "FAILED" | "UNKNOWN" | "MANUAL";
+  "PENDING" | "SENDING" | "SENT" | "FAILED" | "UNKNOWN" | "MANUAL" | "WHATSAPP";
+export type ActivationDeliveryChannel = "EMAIL" | "SMS" | "MANUAL" | "WHATSAPP";
+export interface ActivationDeliveryResult {
+  delivery_status?: ActivationDeliveryStatus;
+  activation_url?: string;
+  activation_recipient_mobile?: string;
+}
 export interface ActivationDeliveryRecord {
   id: number;
   delivery_status: ActivationDeliveryStatus;
@@ -284,10 +294,8 @@ export interface ActivationDeliveryRecord {
   used_at: string | null;
   revoked_at: string | null;
 }
-export interface RegistrationDecisionResult {
+export interface RegistrationDecisionResult extends ActivationDeliveryResult {
   request: Registration;
-  delivery_status?: ActivationDeliveryStatus;
-  activation_url?: string;
   custody_review_id?: number;
 }
 export interface OwnParentRegistration {
@@ -410,15 +418,26 @@ export const registerParent = (schoolToken: string, body: RegistrationInput) =>
     `/parent/registration/${encodeURIComponent(schoolToken)}/`,
     { method: "POST", body },
   );
+export type RegistrationActivationStage =
+  Exclude<ActivationDeliveryStatus, "SENDING"> | "EXPIRED" | "UNAVAILABLE";
+
+export interface RegistrationTrackingStatus {
+  status: "PENDING" | "NEEDS_INFO" | "APPROVED" | "ACTIVATED" | "REJECTED" | "CANCELLED";
+  message: string;
+  activation_delivery?: RegistrationActivationStage;
+  mobile_last4?: string;
+}
 export const getRegistrationStatus = (
   receipt_token: string,
   applicant_note?: string,
+  signal?: AbortSignal,
 ) =>
-  apiRequest<{ status: string; message: string }>(
+  apiRequest<RegistrationTrackingStatus>(
     "/parent/registration/status/",
     {
       method: "POST",
       body: { receipt_token, ...(applicant_note ? { applicant_note } : {}) },
+      signal,
     },
   );
 export const checkActivation = (token: string, signal?: AbortSignal) =>
@@ -606,13 +625,10 @@ export const getRegistrationDetail = (id: number, signal?: AbortSignal) =>
   });
 export const reissueActivation = (
   id: number,
-  delivery: "EMAIL" | "SMS" | "MANUAL",
+  delivery: ActivationDeliveryChannel,
   verification_note: string,
 ) =>
-  apiRequest<{
-    delivery_status: ActivationDeliveryStatus;
-    activation_url?: string;
-  }>(`${staffPath}/registrations/${id}/activation/`, {
+  apiRequest<ActivationDeliveryResult>(`${staffPath}/registrations/${id}/activation/`, {
     method: "POST",
     body: { delivery, verification_note },
   });
@@ -624,7 +640,7 @@ export const decideRegistration = (
     verification_note: string;
     decision_reason: string;
     contact_bound: boolean;
-    delivery: "EMAIL" | "SMS" | "MANUAL";
+    delivery: ActivationDeliveryChannel;
     access_policy?: GuardianAccess;
   },
 ) =>
@@ -659,7 +675,7 @@ export const decideRelation = (
 export const getCustodyReviews = (page: number, signal?: AbortSignal) =>
   apiRequest<Paged<CustodyReview>>(`${staffPath}/custody-reviews/${pageQuery(page)}`, { signal });
 export const decideCustodyReview = (id: number, approve: boolean, note: string) =>
-  apiRequest<{ id: number; status: CustodyReview["status"]; activation_url?: string; delivery_status?: ActivationDeliveryStatus }>(
+  apiRequest<{ id: number; status: CustodyReview["status"] } & ActivationDeliveryResult>(
     `${staffPath}/custody-reviews/${id}/decision/`, { method: "POST", body: { approve, note } },
   );
 export type StaffRequestStage = "PENDING" | "FOLLOW_UP" | "CLOSED" | "ALL";

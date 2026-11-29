@@ -151,6 +151,8 @@ def test_school_integration_keeps_keys_encrypted_and_separate(role_client, make_
 def test_preview_and_send_are_school_scoped_deduplicated_and_mocked(role_client, make_school):
     school_a = make_school("مدرسة أ")
     school_b = make_school("مدرسة ب")
+    school_b.school_type = "GIRLS"
+    school_b.save(update_fields=["school_type"])
     manager_a, _, _ = role_client(["SCHOOL_MANAGER"], school_a)
     manager_b, _, _ = role_client(["SCHOOL_MANAGER"], school_b)
     student_a, _, day = _absence(school_a)
@@ -171,6 +173,9 @@ def test_preview_and_send_are_school_scoped_deduplicated_and_mocked(role_client,
     assert preview.json()["message_template"] == DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE
     assert preview.json()["default_message_template"] == DEFAULT_ABSENCE_SMS_MESSAGE_TEMPLATE
     assert student_b.id != candidate["student_id"]
+    girls_preview = manager_b.get(PREVIEW_URL, {"date": day.isoformat()}).json()
+    assert "غياب الطالبة «اسم الطالب»" in girls_preview["message_template"]
+    assert girls_preview["message_template"] == girls_preview["default_message_template"]
 
     with patch(
         "school_sms.tasks.send_sms", return_value=SmsProviderResult(reference="42")
@@ -217,8 +222,10 @@ def test_preview_and_send_are_school_scoped_deduplicated_and_mocked(role_client,
 
 
 @pytest.mark.django_db
-def test_worker_uses_approved_guardian_and_rechecks_an_existing_queue(role_client, make_user):
-    manager, school, actor = role_client(["SCHOOL_MANAGER"])
+def test_worker_uses_approved_guardian_and_rechecks_an_existing_queue(
+    role_client, make_user, make_school,
+):
+    manager, school, actor = role_client(["SCHOOL_MANAGER"], make_school(parent_portal=True))
     student, _, day = _absence(school)
     assert _integration(manager).status_code == 200
     payload = {"date": day.isoformat(), "student_ids": [student.id]}
