@@ -6,15 +6,12 @@
 
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import OuterRef, Subquery
 
 from common.errors import ApiError
 from subscriptions.access import live_subscription
 from subscriptions.models import (
     NUMERIC_ENTITLEMENTS,
     EntitlementKey,
-    PlanEntitlement,
-    SchoolSubscription,
     SubscriptionEntitlement,
 )
 
@@ -22,6 +19,7 @@ from subscriptions.models import (
 ENTITLEMENT_TTL = 60
 
 _NAMESPACE = "entl"
+_UNLOADED_SUBSCRIPTION = object()
 MANAGED_FEATURES = (
     EntitlementKey.ABSENCE_SMS,
     EntitlementKey.PARENT_PORTAL,
@@ -67,21 +65,13 @@ def _subscription_entitlements(school) -> dict:
     return value
 
 
-def parent_portal_enabled(school) -> bool:
+def parent_portal_enabled(school, *, subscription=_UNLOADED_SUBSCRIPTION) -> bool:
     """Explicit school settings take precedence over the current plan."""
     if EntitlementKey.PARENT_PORTAL in school.feature_access:
         return school.feature_access[EntitlementKey.PARENT_PORTAL] is True
-    plan_access = PlanEntitlement.objects.filter(
-        plan_id=OuterRef("plan_id"), key=EntitlementKey.PARENT_PORTAL,
-    ).values("is_enabled")[:1]
-    contract = (
-        SchoolSubscription.objects.filter(school_id=school.pk)
-        .order_by("-starts_at", "-id")
-        .annotate(parent_access=Subquery(plan_access))
-        .values("parent_access")
-        .first()
-    )
-    return contract is None or contract["parent_access"] is True
+    if subscription is _UNLOADED_SUBSCRIPTION:
+        subscription = live_subscription(school, with_parent_portal=True)
+    return subscription is None or subscription.parent_access is True
 
 
 def get_school_entitlements(school) -> dict:
@@ -148,9 +138,11 @@ def get_limit(school, key: str) -> int | None:
     return entry["numeric"]
 
 
-def require_feature(school, key: str) -> None:
+def require_feature(school, key: str, *, enabled: bool | None = None) -> None:
     """بوابة خادمية للميزة — إخفاء القائمة في الواجهة ليس حماية (بند 75)."""
-    if not has_entitlement(school, key):
+    if enabled is None:
+        enabled = has_entitlement(school, key)
+    if not enabled:
         label = EntitlementKey(key).label
         message = (
             f"يلزم اشتراك وتفعيل من إدارة المنصة لاستخدام {label}."

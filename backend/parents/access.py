@@ -13,8 +13,8 @@ from common.tenant_rls import tenant_context
 from memberships.api_base import SchoolScopedAPIView
 from parents.models import GuardianStudentRelation, RelationStatus
 from schools.models import SchoolStatus
-from subscriptions.access import BLOCKED, FULL, get_school_access_mode
-from subscriptions.entitlements import has_entitlement, require_feature
+from subscriptions.access import BLOCKED, FULL, live_subscription, subscription_access_mode
+from subscriptions.entitlements import parent_portal_enabled, require_feature
 from subscriptions.models import EntitlementKey
 
 
@@ -101,9 +101,10 @@ class ParentSchoolRead:
         self.school_name = school.name
         if not relations or school.status != SchoolStatus.ACTIVE:
             return {}
-        if get_school_access_mode(school) == BLOCKED:
+        subscription = live_subscription(school, with_parent_portal=True)
+        if subscription_access_mode(subscription) == BLOCKED:
             return {}
-        if not has_entitlement(school, "PARENT_PORTAL"):
+        if not parent_portal_enabled(school, subscription=subscription):
             return {}
         return {
             relation.pk: relation for relation in relations
@@ -196,10 +197,14 @@ def parent_scope(
             raise not_found()
         if relation.school.status != SchoolStatus.ACTIVE:
             raise ApiError("SCHOOL_SUSPENDED", "المدرسة غير متاحة حالياً.", status_code=403)
-        mode = get_school_access_mode(relation.school)
+        subscription = live_subscription(relation.school, with_parent_portal=True)
+        mode = subscription_access_mode(subscription)
         if mode == BLOCKED:
             raise ApiError("SCHOOL_SUSPENDED", "المدرسة غير متاحة حالياً.", status_code=403)
-        require_feature(relation.school, EntitlementKey.PARENT_PORTAL)
+        require_feature(
+            relation.school, EntitlementKey.PARENT_PORTAL,
+            enabled=parent_portal_enabled(relation.school, subscription=subscription),
+        )
         if write and mode != FULL:
             raise ApiError(
                 "SUBSCRIPTION_WRITE_BLOCKED",

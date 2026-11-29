@@ -730,8 +730,8 @@ function RegistrationReview({
           {action.isSuccess && (
             <Alert tone="success" title={action.data.custody_review_id ? "أُحيل الطلب للاعتماد الثاني" : "تم حفظ قرار المدرسة"} live />
           )}
-          {request.status === "APPROVED" && <ActivationDeliveryResult status={deliveryResult?.delivery_status} />}
-          {canReissue && deliveryResult?.activation_url && (
+          <ActivationDeliveryResult status={deliveryResult?.delivery_status} />
+          {deliveryResult?.activation_url && (
             <ActivationLink key={deliveryResult.activation_url} url={deliveryResult.activation_url}
               whatsappMobile={deliveryResult.activation_recipient_mobile} />
           )}

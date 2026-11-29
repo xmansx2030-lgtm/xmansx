@@ -1671,10 +1671,11 @@ describe("parent portal isolation and family workflows", () => {
     );
     const proof = screen.getByLabelText("توثيق التحقق من الهوية والصفة");
     await user.type(proof, "تحقق");
-    await user.click(screen.getByRole("button", { name: "حفظ القرار" }));
-    expect(await screen.findByText("دوّن طريقة التحقق من الهوية والصفة بما لا يقل عن 10 أحرف.")).toBeVisible();
+    await user.selectOptions(screen.getByLabelText("تسليم التفعيل"), "SMS");
+    await user.click(screen.getByRole("button", { name: "اعتماد الطلب وتسليم التفعيل" }));
+    expect(await screen.findByText(/وثّق التحقق من الهوية والصفة في 10 أحرف على الأقل/)).toBeVisible();
     expect(calls.filter((call) => call.url.includes("/91/decision/"))).toHaveLength(0);
-    expect(screen.getByRole("dialog", { name: "مراجعة طلب التسجيل #91" })).toBeVisible();
+    expect(screen.getByRole("dialog", { name: "طلب التسجيل #91" })).toBeVisible();
     await user.clear(proof);
     await user.type(
       screen.getByLabelText("توثيق التحقق من الهوية والصفة"),
@@ -1874,23 +1875,41 @@ describe("parent portal isolation and family workflows", () => {
     expect(body.confirm_password).toBeUndefined();
   });
   it("school activation reissue defaults to email without exposing a bearer", async () => {
-    const manager = buildMe({ ...STAFF_PARENT, roles: ["SCHOOL_MANAGER"], memberships: [membership(1, 10, "مدرسة النور", ["SCHOOL_MANAGER"])] });
+    const manager = buildMe({
+      ...STAFF_PARENT,
+      school_parent_portal_enabled: true,
+      roles: ["SCHOOL_MANAGER"],
+      memberships: [membership(1, 10, "مدرسة النور", ["SCHOOL_MANAGER"])],
+    });
+    const requestRow = {
+      id: 91,
+      name: "ولي أمر مسجل",
+      relationship_type: "FATHER",
+      status: "APPROVED",
+      created_at: `${DATE}T05:00:00Z`,
+    };
     const { calls } = mockApi({
       "/auth/me/": { body: manager },
       "/staff/parents/registrations/91/activation/": { body: { delivery_status: "PENDING" } },
-      "/staff/parents/registrations/": { body: { results: [], count: 0, next: null, previous: null } },
+      "/staff/parents/registrations/91/": {
+        body: { request: requestRow, student_match: null, existing_relations: [], activations: [] },
+      },
+      "/staff/parents/registrations/": {
+        body: { results: [requestRow], count: 1, next: null, previous: null },
+      },
     });
     renderApp("/parent-management");
     const user = userEvent.setup();
-    await user.click(await screen.findByText("إعادة تسليم التفعيل لطلب معتمد"));
+    await user.click(await screen.findByRole("button", { name: "طلبات معتمدة" }));
+    await user.click(await screen.findByRole("button", { name: "متابعة التفعيل #91" }));
+    await user.click(await screen.findByText("إعادة تسليم رابط التفعيل"));
     expect(screen.getByLabelText("طريقة إعادة تسليم التفعيل")).toHaveValue("EMAIL");
-    await user.type(screen.getByLabelText("رقم طلب التسجيل المعتمد"), "91");
     await user.type(screen.getByLabelText("توثيق التحقق الحديث من صاحب الصفة"), "تحقق حضوري موثق حديث");
     await user.click(screen.getByRole("button", { name: "إصدار وتسليم تفعيل جديد" }));
     await screen.findByText("بانتظار التسليم");
     const request = calls.find(call => call.url.includes("/91/activation/"));
     expect(JSON.parse(String(request?.init?.body)).delivery).toBe("EMAIL");
-    expect(screen.queryByLabelText("رابط التفعيل الجديد (يظهر مرة واحدة)")).toBeNull();
+    expect(screen.queryByLabelText("رابط التفعيل")).toBeNull();
   });
 
 });

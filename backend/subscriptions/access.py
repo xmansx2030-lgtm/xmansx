@@ -4,9 +4,15 @@
 ساعتين لا يجعل اشتراكًا منتهيًا «نشطًا»، ولا يفتح مدرسة موقوفة.
 """
 
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone as dj_timezone
 
-from subscriptions.models import SchoolSubscription, SubscriptionStatus
+from subscriptions.models import (
+    EntitlementKey,
+    PlanEntitlement,
+    SchoolSubscription,
+    SubscriptionStatus,
+)
 
 #: أوضاع الوصول المعتمدة
 FULL = "FULL"
@@ -29,14 +35,15 @@ ACCESS_MODES = {
 NO_SUBSCRIPTION_MODE = FULL
 
 
-def live_subscription(school) -> SchoolSubscription | None:
+def live_subscription(school, *, with_parent_portal=False) -> SchoolSubscription | None:
     """العقد الحالي للمدرسة — الأحدث بدءًا، أيًا كانت حالته."""
-    return (
-        SchoolSubscription.objects.filter(school=school)
-        .select_related("plan")
-        .order_by("-starts_at", "-id")
-        .first()
-    )
+    queryset = SchoolSubscription.objects.filter(school=school).select_related("plan")
+    if with_parent_portal:
+        plan_access = PlanEntitlement.objects.filter(
+            plan_id=OuterRef("plan_id"), key=EntitlementKey.PARENT_PORTAL,
+        ).values("is_enabled")[:1]
+        queryset = queryset.annotate(parent_access=Subquery(plan_access))
+    return queryset.order_by("-starts_at", "-id").first()
 
 
 def effective_status(subscription: SchoolSubscription | None, *, now=None) -> str | None:
@@ -76,7 +83,10 @@ def _after_end(subscription: SchoolSubscription, now) -> str:
 
 def get_school_access_mode(school, *, now=None) -> str:
     """وضع الوصول التشغيلي للمدرسة — نقطة القرار الوحيدة لكل الميزات."""
-    subscription = live_subscription(school)
+    return subscription_access_mode(live_subscription(school), now=now)
+
+
+def subscription_access_mode(subscription, *, now=None) -> str:
     status = effective_status(subscription, now=now)
     if status is None:
         return NO_SUBSCRIPTION_MODE
