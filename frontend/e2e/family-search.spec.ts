@@ -27,7 +27,8 @@ for (const viewport of [
       let body: unknown = {};
       if (url.pathname.endsWith("/auth/me/")) {
         body = { id: 20, mobile: "+966551234567", name: "مدير اختبار البحث", is_platform_admin: false,
-          active_school: school, roles: [viewport.role], capabilities: [], has_parent_portal: false, school_features: { PARENT_PORTAL: true, ABSENCE_SMS: true, BIOMETRIC_DEVICES: true },
+          active_school: school, roles: [viewport.role], capabilities: [], has_parent_portal: false,
+          school_parent_portal_enabled: true, school_features: { PARENT_PORTAL: true, ABSENCE_SMS: true, BIOMETRIC_DEVICES: true },
           memberships: [{ id: 1, school, roles: [viewport.role], status: "ACTIVE" }], invitations: [],
           must_change_password: false, requires_initial_email: false };
       } else if (url.pathname.endsWith("/staff/parents/families/")) {
