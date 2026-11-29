@@ -1648,7 +1648,7 @@ def test_aggregate_subscription_blocked_hides_sensitive_content(family_env, monk
         dedup_key="generic",
         title="العلاقة تحتاج مراجعة",
     )
-    monkeypatch.setattr("parents.access.get_school_access_mode", lambda school: "BLOCKED")
+    monkeypatch.setattr("parents.access.subscription_access_mode", lambda subscription: "BLOCKED")
     requests = env["client"].get("/api/v1/parent/requests/").json()
     notices = env["client"].get("/api/v1/parent/notifications/").json()
     assert requests["count"] == 0 and requests["items"] == []

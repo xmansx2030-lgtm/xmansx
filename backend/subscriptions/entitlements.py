@@ -40,7 +40,7 @@ def _version(subscription) -> str:
     return subscription.updated_at.isoformat()
 
 
-def _subscription_entitlements(school) -> dict:
+def _subscription_entitlements(school, *, subscription=_UNLOADED_SUBSCRIPTION) -> dict:
     """استحقاقات العقد المخزّنة للمدرسة."""
     pointer_key = _pointer_key(school.id)
     value_key = cache.get(pointer_key)
@@ -52,7 +52,8 @@ def _subscription_entitlements(school) -> dict:
     elif value_key is not None:
         cache.delete(pointer_key)
 
-    subscription = live_subscription(school)
+    if subscription is _UNLOADED_SUBSCRIPTION:
+        subscription = live_subscription(school)
     if subscription is None:
         return {}
     key = _cache_key(school.id, subscription.id, _version(subscription))
@@ -75,11 +76,15 @@ def parent_portal_enabled(school, *, subscription=_UNLOADED_SUBSCRIPTION) -> boo
 
 
 def get_school_entitlements(school) -> dict:
+    subscription = (
+        _UNLOADED_SUBSCRIPTION if EntitlementKey.PARENT_PORTAL in school.feature_access
+        else live_subscription(school, with_parent_portal=True)
+    )
     return {
-        **_subscription_entitlements(school),
+        **_subscription_entitlements(school, subscription=subscription),
         EntitlementKey.PARENT_PORTAL: {
             "numeric": None,
-            "enabled": parent_portal_enabled(school),
+            "enabled": parent_portal_enabled(school, subscription=subscription),
         },
     }
 

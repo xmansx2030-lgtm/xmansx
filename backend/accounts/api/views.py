@@ -247,7 +247,10 @@ class MeView(APIView):
         memberships = list(active_memberships_for_user(request.user))
         active = _resolve_active_membership(request, memberships)
         invitations = invited_memberships_for_user(request.user)
-        return Response(build_me_payload(request.user, memberships, active, invitations))
+        return Response(build_me_payload(
+            request.user, memberships, active, invitations,
+            scoped_school_id=request.school.id if request.school is not None else None,
+        ))
 
 
 class MySchoolsView(APIView):
