@@ -332,7 +332,7 @@ test("vice principal refers the student: one referral action, counselor acknowle
   await page.getByTestId(`open-referral-${referralId}`).click();
   const detail = page.getByTestId("referral-detail");
   await expect(detail).toContainText("محوّلة للمرشد");
-  await page.getByRole("button", { name: "استلام الحالة" }).click();
+  await detail.getByRole("button", { name: "تأكيد استلام الإحالة" }).click();
   await expect(detail).toContainText("تم استلام الإحالة", { timeout: 20_000 });
 });
 

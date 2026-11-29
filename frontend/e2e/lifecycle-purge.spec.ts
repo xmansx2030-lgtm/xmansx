@@ -41,8 +41,9 @@ async function importNoor(page: Page, fixtureFile: string) {
   await page.getByRole("button", { name: "رفع الملف" }).click();
   await expect(page.getByText("الخطوة: مطابقة الأعمدة", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "بدء التحليل" }).click();
-  await expect(page.getByRole("tab", { name: /جدد/ })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
+  const continueButton = page.getByRole("button", { name: "متابعة إلى التأكيد" });
+  await expect(continueButton).toBeEnabled({ timeout: 30_000 });
+  await continueButton.click();
   await page.getByRole("button", { name: "اعتماد الاستيراد" }).click();
   await expect(page.getByTestId("import-result")).toBeVisible({ timeout: 30_000 });
 }

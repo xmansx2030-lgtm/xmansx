@@ -27,9 +27,11 @@ export function useDialogA11y<T extends HTMLElement>(open: boolean, onClose: () 
     document.body.style.overflow = "hidden";
 
     const focusDialog = window.requestAnimationFrame(() => {
-      const preferred = dialogRef.current?.querySelector<HTMLElement>("[data-dialog-initial-focus]");
-      const first = preferred ?? dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
-      (first ?? dialogRef.current)?.focus();
+      const dialog = dialogRef.current;
+      if (!dialog || dialog.contains(document.activeElement)) return;
+      const preferred = dialog.querySelector<HTMLElement>("[data-dialog-initial-focus]");
+      const first = preferred ?? dialog.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (first ?? dialog).focus();
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
