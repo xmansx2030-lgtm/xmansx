@@ -57,9 +57,13 @@ def test_upgrade_real_baseline_students_preserves_data_and_old_model_contact_gua
     executor = MigrationExecutor(connection)
     full_targets = executor.loader.graph.leaf_nodes()
     baseline_targets = [
-        target for target in full_targets if target[0] not in {"parents", "students"}
+        target for target in full_targets
+        if target[0] not in {"parents", "students", "student_leaves"}
     ]
-    baseline_targets.append(("students", "0006_student_merged_into"))
+    baseline_targets.extend([
+        ("students", "0006_student_merged_into"),
+        ("student_leaves", "0002_gate_release_and_recipient"),
+    ])
     try:
         executor.migrate(baseline_targets)
         state = executor.loader.project_state(baseline_targets).apps
@@ -215,8 +219,9 @@ def test_migrated_parent_catalog_has_exact_forced_policies_and_all_identity_guar
         tables = cursor.fetchall()
         assert {name for name, _, _ in tables} == (
             PARENT_TABLES | RECOVERY_TABLES | EMAIL_RECOVERY_TABLES | FAMILY_INVITATION_TABLES
+            | {"parents_custodyreview"}
         )
-        assert len(tables) == 22 and all(enabled and forced for _, enabled, forced in tables)
+        assert len(tables) == 23 and all(enabled and forced for _, enabled, forced in tables)
         cursor.execute(
             "SELECT tablename, policyname, cmd, qual, with_check, permissive, roles "
             "FROM pg_policies WHERE schemaname='public' AND tablename LIKE 'parents_%'"
@@ -248,6 +253,7 @@ def test_migrated_parent_catalog_has_exact_forced_policies_and_all_identity_guar
         elif table == "parents_guardianregistrationrequest":
             select += (
                 " OR receipt_hash = NULLIF(current_setting('app.parent_receipt_hash', true), '')"
+                f" OR requested_by_id = {user}"
             )
         expected_policies[(table, "parent_select")] = ("SELECT", _canonical(select), None)
         expected_policies[(table, "parent_insert")] = ("INSERT", None, _canonical(scope))
@@ -318,7 +324,13 @@ def test_migrated_parent_catalog_has_exact_forced_policies_and_all_identity_guar
         row for row in policies
         if row[1].startswith("recovery_") and not row[1].startswith("recovery_email_")
     ]
-    assert len(additions) == 17 and len(policies) == 87
+    assert len(additions) == 17 and len(policies) == 88
+    [(table, name, command, qual, check, permissive, roles)] = [
+        row for row in policies if row[0] == "parents_custodyreview"
+    ]
+    assert (table, name, command) == ("parents_custodyreview", "custody_school", "ALL")
+    assert _canonical(qual) == _canonical(check) == _canonical(scope)
+    assert permissive == "PERMISSIVE" and roles == ["public"]
     family_policies = [row for row in policies if row[0] in FAMILY_INVITATION_TABLES]
     assert len(family_policies) == 8
     expected_family = {}
@@ -421,6 +433,8 @@ def test_migrated_parent_catalog_has_exact_forced_policies_and_all_identity_guar
                     assert "xmansx_parent_family_child_guard()" in definition
                     continue
                 name = f"family_same_school_{field.column}"
+            elif model._meta.db_table == "parents_custodyreview":
+                name = f"custody_school_{field.column}"
             else:
                 name = f"same_school_{model._meta.db_table}_{field.column}"[:63]
             enabled, deferrable, deferred, definition = triggers[(model._meta.db_table, name)]

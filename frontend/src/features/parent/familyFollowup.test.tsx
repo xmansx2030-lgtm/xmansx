@@ -27,10 +27,10 @@ const excuse: ExcuseRequest = {
 function routes(role: "SCHOOL_MANAGER" | "VICE_PRINCIPAL", detail = correction) {
   return {
     "/auth/me/": { body: buildMe({ active_school: { id: 10, name: "مدرسة النور", slug: "noor" }, roles: [role], memberships: [membership(1, 10, "مدرسة النور", [role])] }) },
-    "/staff/parents/requests/": { body: { count: 0, items: [], excuses: [], corrections: [], next: null, previous: null } },
     // The deep linked request intentionally is not in the visible first page.
     "/staff/parents/requests/CORRECTION/901/": { body: detail },
     "/staff/parents/requests/EXCUSE/902/": { body: excuse },
+    "/staff/parents/requests/": { body: { count: 0, items: [], excuses: [], corrections: [], next: null, previous: null } },
   };
 }
 describe("school family request decision context and dashboard deep links", () => {

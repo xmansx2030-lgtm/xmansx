@@ -463,7 +463,7 @@ def test_excuse_self_review_is_denied_and_resubmission_completes_its_notice(
     premature = post(env["client"], f"/api/v1/parent/notifications/{notice['id']}/complete-action/")
     assert premature.status_code == 409
     other = Client()
-    other.force_login(make_user("0551700170"))
+    other.force_login(make_user("0551700170", recovery_email_verified=True))
     assert other.get(f"{env['prefix']}/excuses/{request_id}/").status_code == 404
     resubmitted = post(env["client"], f"{env['prefix']}/excuses/{request_id}/resubmit/", {
         "notes": "أضفت البيان المطلوب",

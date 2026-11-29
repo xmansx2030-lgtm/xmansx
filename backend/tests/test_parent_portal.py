@@ -24,6 +24,7 @@ from school_sms.models import SchoolSmsIntegration
 from school_sms.providers import SmsProviderError, SmsProviderResult
 from school_sms.security import encrypt_secret
 from tests.attendance_helpers import setup_attendance_env
+from tests.parent_email_helpers import provision_verified_recovery_email
 
 pytestmark = pytest.mark.django_db
 PASSWORD = "Safe-Parent-Pass-2026!"
@@ -107,8 +108,6 @@ def activate(env):
     )
     assert response.status_code == 200, response.content
     relation = GuardianStudentRelation.objects.get(student=env["student"])
-    from tests.parent_email_helpers import provision_verified_recovery_email
-
     provision_verified_recovery_email(relation.user)
     return relation, token, receipt
 
@@ -236,6 +235,7 @@ def test_independent_custody_notifications_and_gate_permissions(
     }).status_code == 200
     mother = GuardianStudentRelation.objects.get(student=env["student"], user__mobile=mother_mobile)
     assert mother.is_custodian and not mother.contact_bound
+    provision_verified_recovery_email(mother.user)
 
     def configure(relation, *, confirm=True, **changes):
         response = env["staff"].patch(
@@ -498,6 +498,7 @@ def test_one_account_multiple_schools_and_revocation_is_local(portal_env, role_c
     own_requests = env["parent"].get("/api/v1/parent/registrations/").json()["results"]
     assert {request["school_id"] for request in own_requests} == {env["school"].id, other_school.id}
     assert own_requests[0]["id"] == item.id and own_requests[0]["status"] == "PENDING"
+    provision_verified_recovery_email(env["actor"])
     assert env["staff"].get("/api/v1/parent/registrations/").json()["results"] == []
     result = approve(second_env, item)
     token = parse_qs(urlsplit(result["activation_url"]).fragment)["token"][0]
