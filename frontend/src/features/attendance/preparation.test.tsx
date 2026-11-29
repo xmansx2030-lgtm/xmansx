@@ -43,6 +43,54 @@ describe("administrative preparation", () => {
     expect(within(screen.getByTestId("preparation-period-2")).queryByRole("link")).toBeNull();
   });
 
+  it("opens the deputy's overdue section and keeps late approvals out of the open queue", async () => {
+    mockApi({ "/auth/me/": { body: roleMe("VICE_PRINCIPAL") }, "/attendance/preparation/today/": { body: DAY } });
+    renderApp(`/attendance/monitoring?date=${DATE}&period=1&status=OVERDUE_OPEN&section=2`);
+    const list = await screen.findByTestId("monitoring-list");
+    expect(within(list).getByTestId("monitoring-section-2")).toBeInTheDocument();
+    expect(within(list).queryByTestId("monitoring-section-1")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "عرض بقية الفصول" }));
+    expect(within(list).getByTestId("monitoring-section-1")).toBeInTheDocument();
+    expect(within(list).queryByTestId("monitoring-section-3")).not.toBeInTheDocument();
+  });
+
+  it.each(["CURRENT", "ENDED"] as const)("opens a manager's selected class in the latest started period (%s)", async (state) => {
+    const [endedPeriod, upcomingPeriod] = DAY.periods;
+    const firstPeriod = { ...endedPeriod, sequence: 2 };
+    const secondPeriod = { ...endedPeriod, name: "الحصة الثانية", start_time: "08:45", end_time: state === "CURRENT" ? "09:15" : "09:00", state };
+    const thirdPeriod = { ...upcomingPeriod, sequence: 3, name: "الحصة الثالثة", start_time: "09:30", end_time: "10:15" };
+    const today = { ...DAY, periods: [secondPeriod, firstPeriod, thirdPeriod] };
+    mockApi({ "/auth/me/": { body: roleMe("SCHOOL_MANAGER") }, "/attendance/preparation/today/": { body: today } });
+    renderApp(`/attendance/monitoring?date=${DATE}&section=3`);
+
+    const list = await screen.findByTestId("monitoring-list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).getByTestId("correct-section-3")).toHaveAttribute("href", `/attendance/section/3?date=${DATE}&period=1`);
+
+    const firstPeriodCard = screen.getByTestId("preparation-period-2");
+    await userEvent.click(within(firstPeriodCard).getByRole("link", { name: /عرض الفصل المحدد/ }));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).getByTestId("correct-section-3")).toHaveAttribute("href", `/attendance/section/3?date=${DATE}&period=2`);
+  });
+
+  it("returns from preparation to monitoring with the same class selected", async () => {
+    mockApi({
+      "/auth/me/": { body: roleMe("SCHOOL_MANAGER") },
+      "/attendance/preparation/today/": { body: DAY },
+      "/attendance/admin/sections/1/preview/": { body: { attendance_date: DATE, section: { ...SECTION, id: 1 }, period: PERIOD, session: null } },
+    });
+    renderApp(`/attendance/monitoring?date=${DATE}&section=1`);
+
+    await userEvent.click(await screen.findByTestId("prepare-section-1"));
+    await screen.findByTestId("attendance-start-confirmation");
+    const back = screen.getByRole("link", { name: "العودة لمتابعة الفصل" });
+    expect(back).toHaveAttribute("href", `/attendance/monitoring?date=${DATE}&period=1&status=ALL&section=1`);
+    await userEvent.click(back);
+    const list = await screen.findByTestId("monitoring-list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).getByTestId("monitoring-section-1")).toBeInTheDocument();
+  });
+
   for (const role of ["SCHOOL_MANAGER", "VICE_PRINCIPAL"] as const) {
     it(`${role} explicitly starts and approves an ended period with a reason`, async () => {
       const user = userEvent.setup();

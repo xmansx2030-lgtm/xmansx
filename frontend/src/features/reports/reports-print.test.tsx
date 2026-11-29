@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "@/app/queryClient";
 import type { ReferralRow } from "@/features/referrals/api";
 import type { AbsenceRow, LatenessRow, ReportResponse } from "@/features/reports/api";
+import type { StudentRow } from "@/features/students/api";
 import { buildMe, membership, mockApi } from "@/test/mockApi";
 import { renderApp } from "@/test/renderApp";
 
@@ -128,7 +129,7 @@ function holdPrintRequest(api: ReturnType<typeof setupReports>) {
 }
 
 async function openReport(kind: ReportKind) {
-  await screen.findByText(studentName("absence", 0));
+  await screen.findByText(studentName("absence", 0), {}, { timeout: 15_000 });
   if (kind !== "absence") await userEvent.click(screen.getByRole("tab", { name: TAB_LABELS[kind] }));
   await screen.findByText(studentName(kind, 0));
 }
@@ -156,6 +157,73 @@ async function setReportFilters(kind: ReportKind) {
   return { status: "OPEN", priority: "HIGH", category: "ATTENDANCE", reason_code: "REPEATED_ABSENCE", source_type: "TEACHER", counselor: "4" };
 }
 
+describe("downloading reports as PDF", () => {
+  beforeEach(() => queryClient.clear());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["absence", "lateness", "referrals"] as const)("downloads %s with the active filters and no page or print dialog", async (kind) => {
+    const api = setupReports();
+    const respond = api.fetchMock.getMockImplementation()!;
+    const pdfRequest = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => new Response("%PDF-1.7", { headers: { "Content-Type": "application/pdf" } }),
+    );
+    api.fetchMock.mockImplementation((input, init) => String(input).includes("/export.pdf?")
+      ? pdfRequest(input, init)
+      : respond(input, init));
+    renderApp("/reports");
+    await openReport(kind);
+    const extra = await setReportFilters(kind);
+    if (kind === "absence") {
+      await userEvent.selectOptions(screen.getByLabelText("الفترة"), "CUSTOM");
+      fireEvent.change(screen.getByLabelText("من", { exact: true }), { target: { value: FROM_DATE } });
+      fireEvent.change(screen.getByLabelText("إلى", { exact: true }), { target: { value: TO_DATE } });
+    }
+    await userEvent.click(await screen.findByRole("button", { name: "التالي" }));
+    await screen.findByText(studentName(kind, 25));
+
+    const createObjectURL = vi.fn(() => "blob:report-pdf");
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL = createObjectURL;
+      static override revokeObjectURL = vi.fn();
+    });
+    const filenames: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      filenames.push(this.download);
+    });
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    await userEvent.click(screen.getByRole("button", { name: "تنزيل PDF" }));
+    await waitFor(() => expect(filenames).toEqual([`${kind}-report.pdf`]));
+    const [input, init] = pdfRequest.mock.calls[0]!;
+    const url = new URL(String(input), "http://localhost");
+    expect(url.pathname).toBe(`/api/v1/reports/${kind}/export.pdf`);
+    const range = kind === "absence" ? { from_date: FROM_DATE, to_date: TO_DATE } : { preset: "LAST_30_DAYS" };
+    expect(Object.fromEntries(url.searchParams)).toEqual({ ...range, grade: "2", section: "20", ...extra });
+    expect(init).toMatchObject({ credentials: "include" });
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(print).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByText("صفحة 2 من 7")).toBeInTheDocument();
+  });
+
+  it("shows a PDF export error and allows retrying", async () => {
+    const api = setupReports();
+    const respond = api.fetchMock.getMockImplementation()!;
+    api.fetchMock.mockImplementation(async (input, init) => String(input).includes("/export.pdf?")
+      ? jsonResponse({ code: "PDF_GENERATION_BUSY", message: "خدمة إنشاء ملفات PDF مشغولة حاليًا." }, 429)
+      : respond(input, init));
+    renderApp("/reports");
+    await openReport("absence");
+    await userEvent.click(screen.getByRole("button", { name: "تنزيل PDF" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("خدمة إنشاء ملفات PDF مشغولة حاليًا.");
+    expect(screen.getByRole("button", { name: "تنزيل PDF" })).toBeEnabled();
+  });
+});
+
 describe("printing all filtered report results", () => {
   beforeEach(() => queryClient.clear());
   afterEach(() => vi.restoreAllMocks());
@@ -176,16 +244,19 @@ describe("printing all filtered report results", () => {
       let printedCount = 0;
       let printedText = "";
       let printedFilters = "";
+      let printedLinks = 0;
       const print = vi.spyOn(window, "print").mockImplementation(() => {
         const snapshot = document.querySelector('[data-testid="report-print-table"]');
         printedCount = snapshot?.querySelectorAll("tbody tr").length ?? 0;
         printedText = snapshot?.textContent ?? "";
         printedFilters = screen.getByTestId("report-filter-summary").textContent ?? "";
+        printedLinks = snapshot?.querySelectorAll("tbody a").length ?? 0;
       });
       await userEvent.click(screen.getByRole("button", { name: button }));
       await waitFor(() => expect(print).toHaveBeenCalledOnce());
 
       expect(printedCount).toBe(RESULT_COUNT);
+      expect(printedLinks).toBe(0);
       expect(printedText).toContain(studentName(kind, 0));
       expect(printedText).toContain(studentName(kind, RESULT_COUNT - 1));
       expect(printedText).toContain(`عدد النتائج المطبوعة: ${RESULT_COUNT}`);
@@ -252,16 +323,20 @@ describe("printing all filtered report results", () => {
     expect(new URL(request.url, "http://localhost").searchParams.get("student")).toBe("77");
   });
 
-  it("preserves separate absence rows for one student across multiple sections", async () => {
+  it("distinguishes sections with the same name in both displayed and printed absence rows", async () => {
     const api = setupReports();
     const respond = api.fetchMock.getMockImplementation()!;
     const student = reportRows("absence")[0] as AbsenceRow;
+    const results = [
+      { ...student, section_id: 20, section_department: "المسار العام" },
+      { ...student, section_id: 21, section_department: "مسار الهندسة" },
+    ];
     api.fetchMock.mockImplementation(async (input, init) => {
-      if (String(input).includes("_export_all=1")) {
-        api.calls.push({ url: String(input), init });
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/reports/absence/")) {
         return jsonResponse({
-          ...reportPayload("absence", new URLSearchParams("_export_all=1")),
-          results: [student, { ...student, section_name: "ب" }], count: 2, page_size: 2,
+          ...reportPayload("absence", url.searchParams), results, count: 2,
+          page_size: url.searchParams.has("_export_all") ? 2 : 25,
         });
       }
       return respond(input, init);
@@ -272,10 +347,88 @@ describe("printing all filtered report results", () => {
       sections = Array.from(snapshot?.querySelectorAll("tbody tr") ?? [], (row) => row.querySelectorAll("td")[2]?.textContent ?? "");
     });
     renderApp("/reports");
-    await openReport("absence");
+    await screen.findByText("الأول / أ / المسار العام");
+    expect(screen.getByText("الأول / أ / مسار الهندسة")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "طباعة واضحة" }));
     await waitFor(() => expect(print).toHaveBeenCalledOnce());
-    expect(sections).toEqual(["الأول / أ", "الأول / ب"]);
+    expect(sections).toEqual(["الأول / أ / المسار العام", "الأول / أ / مسار الهندسة"]);
+  });
+
+  it.each(["lateness", "referrals"] as const)("starts the %s report from page one on tab and filter changes", async (kind) => {
+    const api = setupReports();
+    renderApp("/reports");
+    await openReport("absence");
+    await userEvent.click(screen.getByRole("button", { name: "التالي" }));
+    await screen.findByText("صفحة 2 من 7");
+    await userEvent.click(screen.getByRole("tab", { name: TAB_LABELS[kind] }));
+    await screen.findByText(studentName(kind, 0));
+    expect(screen.getByText("صفحة 1 من 7")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "التالي" }));
+    await screen.findByText("صفحة 2 من 7");
+    const filter = screen.getByLabelText(kind === "lateness" ? "الحد الأدنى للمرات" : "الأولوية");
+    const queryParameter = kind === "lateness" ? "min_occurrences" : "priority";
+    if (kind === "lateness") fireEvent.change(filter, { target: { value: "2" } });
+    else await userEvent.selectOptions(filter, "HIGH");
+    await screen.findByText(studentName(kind, 0));
+    const lastRequest = api.calls.filter(({ url }) => url.includes(`/reports/${kind}/`)).at(-1)!;
+    const params = new URL(lastRequest.url, "http://localhost").searchParams;
+    expect(params.get(queryParameter)).toBe(kind === "lateness" ? "2" : "HIGH");
+    expect(params.get("page")).toBe("1");
+
+    await userEvent.click(screen.getByRole("button", { name: "إعادة ضبط" }));
+    expect(screen.getByLabelText(kind === "lateness" ? "الحد الأدنى للمرات" : "الأولوية")).toHaveValue(kind === "lateness" ? 0 : "");
+    expect(screen.queryByTestId("report-filter-summary")).not.toBeInTheDocument();
+  });
+
+  it("can select a student beyond the first page of search matches", async () => {
+    const api = setupReports();
+    const respond = api.fetchMock.getMockImplementation()!;
+    const student: StudentRow = {
+      id: 77, full_name: "محمد المستهدف", grade: { id: 2, name: "الأول" }, section: { id: 20, name: "أ" },
+      status: "ACTIVE", guardian_name: "", national_id_masked: "", student_number: null,
+    };
+    api.fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "http://localhost");
+      if (!url.pathname.endsWith("/students/")) return respond(input, init);
+      api.calls.push({ url: String(input), init });
+      return jsonResponse(url.searchParams.get("page") === "2"
+        ? { count: 26, next: null, previous: "previous", results: [student] }
+        : { count: 26, next: "next", previous: null, results: Array.from({ length: 25 }, (_, index) => ({ ...student, id: index + 1, full_name: `محمد ${index + 1}` })) });
+    });
+
+    renderApp("/reports");
+    await openReport("absence");
+    await userEvent.type(screen.getByLabelText("البحث عن الطالب"), "محمد");
+    expect(await screen.findByText("محمد 25")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "الطلاب التاليون" }));
+    await userEvent.click(await screen.findByRole("button", { name: /محمد المستهدف/ }));
+    await screen.findByText(studentName("absence", 76));
+    expect(screen.getByLabelText("البحث عن الطالب")).toHaveValue(student.full_name);
+    expect(api.calls.some(({ url }) => url.includes("/students/?page=2"))).toBe(true);
+  });
+
+  it("keeps report queries and printing paused until both custom dates are valid", async () => {
+    const api = setupReports();
+    renderApp("/reports");
+    await openReport("absence");
+    await userEvent.selectOptions(screen.getByLabelText("الفترة"), "CUSTOM");
+    await screen.findByText(studentName("absence", 0));
+    const requestCount = api.calls.length;
+
+    fireEvent.change(screen.getByLabelText("من"), { target: { value: "" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("حدّد تاريخ البداية والنهاية.");
+    expect(screen.getByRole("button", { name: "طباعة التقرير النشط" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "طباعة واضحة" })).toBeDisabled();
+    expect(screen.queryByText("لا توجد نتائج مطابقة للفلاتر الحالية")).not.toBeInTheDocument();
+    expect(api.calls.slice(requestCount).some(({ url }) => url.includes("/reports/absence/"))).toBe(false);
+
+    fireEvent.change(screen.getByLabelText("من"), { target: { value: "2026-08-01" } });
+    fireEvent.change(screen.getByLabelText("إلى"), { target: { value: "2026-07-01" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("تاريخ البداية بعد تاريخ النهاية.");
+    fireEvent.change(screen.getByLabelText("إلى"), { target: { value: "2026-08-30" } });
+    await screen.findByText(studentName("absence", 0));
+    expect(screen.getByRole("button", { name: "طباعة واضحة" })).toBeEnabled();
   });
 
   it("waits for the complete snapshot and disables both print controls while preparing", async () => {

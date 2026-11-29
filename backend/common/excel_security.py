@@ -16,6 +16,9 @@ from common.errors import ApiError
 TOO_LARGE_MESSAGE = "حجم الملف يتجاوز الحد المسموح (10MB)."
 UNSUPPORTED_MESSAGE = "صيغة الملف غير مدعومة. المسموح: ملف Excel بامتداد ‎.xlsx فقط."
 INVALID_FILE_MESSAGE = "تعذر قراءة الملف. تأكد أنه ملف Excel سليم."
+EMPTY_FILE_MESSAGE = (
+    "لا توجد صفوف بيانات للاستيراد. أضف البيانات أسفل عناوين الأعمدة ثم ارفع الملف."
+)
 MAX_IMPORT_COLUMNS = 200
 MAX_HEADER_SCAN_ROWS = 50
 
@@ -92,7 +95,7 @@ def read_headers(file_obj) -> list[str]:
 
 
 def read_header_candidates(
-    file_obj, *, max_scan_rows: int = MAX_HEADER_SCAN_ROWS
+    file_obj, *, max_scan_rows: int = MAX_HEADER_SCAN_ROWS, sheet_metadata: dict | None = None
 ) -> list[tuple[int, list[str]]]:
     """يعيد الصفوف غير الفارغة المرشحة لترويسة التقرير مع أرقامها الأصلية.
 
@@ -102,6 +105,10 @@ def read_header_candidates(
     workbook = load_workbook(file_obj, read_only=True, data_only=True)
     try:
         sheet = workbook.active
+        if sheet_metadata is not None:
+            sheet_metadata.update(
+                source_sheet_names=[sheet.title], workbook_sheet_count=len(workbook.worksheets)
+            )
         candidates: list[tuple[int, list[str]]] = []
         for row_number, values in enumerate(
             sheet.iter_rows(

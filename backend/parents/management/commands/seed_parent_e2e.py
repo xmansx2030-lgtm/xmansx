@@ -138,7 +138,7 @@ class Command(BaseCommand):
                 for slot in range(10, 990, 10)
                 if not User.objects.filter(
                     mobile__in=[
-                        f"+966551800{slot + offset:03d}" for offset in (1, 2, 3, 6, 7, 8, 9)
+                        f"+966551800{slot + offset:03d}" for offset in (1, 2, 3, 4, 6, 7, 8, 9)
                     ]
                 ).exists()
             ),
@@ -244,6 +244,19 @@ class Command(BaseCommand):
                     "section_id": section.id,
                 }
                 if index == 1:
+                    deputy = User.objects.create_user(
+                        mobile=f"+966551800{slot + 4:03d}",
+                        password=password,
+                        first_name="وكيل",
+                        last_name="اختبار الأسرة",
+                    )
+                    deputy_membership = SchoolMembership.objects.create(
+                        school=school, user=deputy, status="ACTIVE"
+                    )
+                    SchoolMembershipRole.objects.create(
+                        membership=deputy_membership, role="VICE_PRINCIPAL"
+                    )
+                    entry["deputy_mobile"] = deputy.mobile
                     employee_membership = SchoolMembership.objects.create(
                         school=school, user=employee, status="ACTIVE"
                     )

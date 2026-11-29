@@ -24,6 +24,8 @@ export interface ParentDay {
   updated_at: string | null;
 }
 export interface Child {
+  can_submit?: boolean;
+  receive_notifications?: boolean;
   relation_id: number;
   school: { id: number; name: string };
   student: {
@@ -54,6 +56,7 @@ export interface ParentPeriod {
   end_time: string | null;
   status: string;
   status_label: string;
+  excused?: boolean;
   updated_at: string | null;
 }
 export interface ChildDetail {
@@ -87,38 +90,65 @@ export interface Attachment {
   size_bytes: number;
 }
 export interface ExcuseRequest {
+  can_submit?: boolean;
   id: number;
   type: "EXCUSE";
   relation_id?: number;
   student_id: number;
   student_name?: string;
+  school_name?: string;
+  requester_name?: string;
+  is_own_request?: boolean;
+  attachment_pending?: boolean;
+  attachment_upload_token?: string | null;
   status: RequestStatus;
   reason_type: ReasonType;
   notes: string;
   targets: Array<{ attendance_date: string; period_sequence: number | null }>;
   decision_note: string;
+  reviewed_at?: string | null;
   administrative_excuse_id: number | null;
   created_at: string;
   updated_at: string;
   attachments: Attachment[];
 }
 export interface CorrectionRequest {
+  can_submit?: boolean;
+  is_own_request?: boolean;
   id: number;
   type: "CORRECTION";
   relation_id?: number;
   student_id: number;
   student_name?: string;
+  school_name?: string;
+  requester_name?: string;
   session_id: number;
   attendance_date: string;
   period_sequence: number;
   status: RequestStatus;
   reason: string;
   decision_note: string;
+  reviewed_at?: string | null;
   created_at: string;
   updated_at: string;
   session_updated_at?: string | null;
 }
 export type FamilyRequest = ExcuseRequest | CorrectionRequest;
+export interface FamilyRequestFilters {
+  relation_id?: number;
+  school_id?: number;
+}
+interface FamilyRequestsPage extends ItemPaged<FamilyRequest> {
+  filters: {
+    schools: Array<{ id: number; name: string }>;
+    children: Array<{
+      relation_id: number;
+      student_name: string;
+      school_id: number;
+      school_name: string;
+    }>;
+  };
+}
 export interface ParentWarning {
   id: number;
   warning_type: string;
@@ -162,6 +192,8 @@ export interface ParentNotification {
   id: number;
   relation_id: number;
   kind: string;
+  excuse_request_id?: number | null;
+  correction_request_id?: number | null;
   title: string;
   body: string;
   state: string;
@@ -195,6 +227,7 @@ export interface ParentSettings {
   stats: Record<string, number>;
 }
 export interface Registration {
+  needs_reapproval?: boolean;
   id: number;
   name: string;
   mobile: string;
@@ -242,6 +275,46 @@ export interface RegistrationDecisionResult {
   request: Registration;
   delivery_status?: ActivationDeliveryStatus;
   activation_url?: string;
+  custody_review_id?: number;
+}
+export interface OwnParentRegistration {
+  id: number;
+  school_id: number;
+  school_name: string;
+  status: string;
+  created_at: string;
+  decision_reason: string;
+}
+export interface CustodyReview {
+  id: number;
+  kind: "REGISTRATION" | "PERMISSIONS" | "RELATION";
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  student_name: string;
+  guardian_name: string;
+  proposed_by: string;
+  proposed_by_id: number | null;
+  reviewed_by: string;
+  reviewed_at: string | null;
+  policy: Partial<GuardianAccess & Pick<GuardianPermissionsInput, "receive_absence_sms" | "pickup_allowed" | "formal_restriction">>;
+  verification_note: string;
+  review_note: string;
+}
+export interface GuardianAccess {
+  is_custodian: boolean;
+  can_view: boolean;
+  can_submit: boolean;
+  receive_notifications: boolean;
+  authority_reference: string;
+}
+export interface GuardianPermissionsInput extends GuardianAccess {
+  formal_restriction?: boolean;
+  receive_absence_sms: boolean;
+  pickup_allowed: boolean;
+  pickup_id_last4: string;
+  manage_sms: boolean;
+  manage_pickup: boolean;
+  verification_note: string;
+  expected_revision: number;
 }
 export interface StaffRelation {
   id: number;
@@ -254,6 +327,17 @@ export interface StaffRelation {
   status: RelationStatus;
   approval_revision: number;
   contact_bound?: boolean;
+  relationship_type?: string;
+  is_custodian?: boolean;
+  can_view?: boolean;
+  can_submit?: boolean;
+  receive_notifications?: boolean;
+  receive_absence_sms?: boolean;
+  pickup_allowed?: boolean;
+  pickup_id_last4?: string;
+  authority_reference?: string;
+  sms_managed?: boolean;
+  pickup_managed?: boolean;
 }
 export interface ContactReview {
   id: number;
@@ -374,33 +458,45 @@ export const getHistory = (
     `${childPath(relation)}/history/?from_date=${from}&to_date=${to}`,
     { signal },
   );
-export const getRequests = (signal?: AbortSignal, page = 1) =>
-  apiRequest<ItemPaged<FamilyRequest>>(`/parent/requests/${pageQuery(page)}`, {
-    signal,
-  });
+export const getRequests = (signal?: AbortSignal, page = 1, filters: FamilyRequestFilters = {}) => {
+  const params = new URLSearchParams(pageQuery(page).slice(1));
+  if (filters.relation_id) params.set("relation_id", String(filters.relation_id));
+  if (filters.school_id) params.set("school_id", String(filters.school_id));
+  return apiRequest<FamilyRequestsPage>(`/parent/requests/${params.size ? `?${params}` : ""}`, { signal });
+};
+export const excuseRequestLink = (relation: number, id: number) =>
+  `/parent/requests?relation_id=${relation}&excuse_id=${id}`;
+export const correctionRequestLink = (relation: number, id: number) =>
+  `/parent/requests?relation_id=${relation}&correction_id=${id}`;
+export const getExcuseRequest = (relation: number, id: number, signal?: AbortSignal) =>
+  apiRequest<ExcuseRequest>(`${childPath(relation)}/excuses/${id}/`, { signal });
+export const getCorrectionRequest = (relation: number, id: number, signal?: AbortSignal) =>
+  apiRequest<CorrectionRequest>(`${childPath(relation)}/corrections/${id}/`, { signal });
 export const createExcuseRequest = (
   relation: number,
   body: {
     reason_type: ReasonType;
     notes: string;
     targets: ExcuseRequest["targets"];
+    attachment_token?: string;
   },
 ) =>
   apiRequest<ExcuseRequest>(`${childPath(relation)}/excuses/`, {
     method: "POST",
     body,
   });
-export const uploadRequestAttachment = (
+export const uploadRequestAttachment = async (
   relation: number,
   id: number,
   file: File,
+  token: string,
 ) => {
+  const path = `${childPath(relation)}/excuses/${id}/attachments/`;
+  await apiRequest(`${path}prepare/`, { method: "POST", body: { token } });
   const body = new FormData();
   body.append("file", file);
-  return apiRequest<Attachment>(
-    `${childPath(relation)}/excuses/${id}/attachments/`,
-    { method: "POST", body },
-  );
+  body.append("token", token);
+  return apiRequest<Attachment>(path, { method: "POST", body });
 };
 export const attachmentDownloadUrl = (
   relation: number,
@@ -419,6 +515,10 @@ export const resubmitExcuseRequest = (
   });
 export const cancelExcuseRequest = (relation: number, id: number) =>
   apiRequest<ExcuseRequest>(`${childPath(relation)}/excuses/${id}/cancel/`, {
+    method: "POST",
+  });
+export const cancelCorrectionRequest = (relation: number, id: number) =>
+  apiRequest<CorrectionRequest>(`${childPath(relation)}/corrections/${id}/cancel/`, {
     method: "POST",
   });
 export const createCorrectionRequest = (
@@ -510,6 +610,7 @@ export const decideRegistration = (
     decision_reason: string;
     contact_bound: boolean;
     delivery: "SMS" | "MANUAL";
+    access_policy?: GuardianAccess;
   },
 ) =>
   apiRequest<RegistrationDecisionResult>(
@@ -520,10 +621,15 @@ export const getStaffRelations = (
   signal?: AbortSignal,
   page = 1,
   status = "",
+  search = "",
 ) =>
   apiRequest<Paged<StaffRelation>>(
-    `${staffPath}/relations/${pageQuery(page, status)}`,
+    `${staffPath}/relations/${pageQuery(page, status)}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
     { signal },
+  );
+export const updateGuardianPermissions = (relation: number, body: GuardianPermissionsInput) =>
+  apiRequest<{ id: number; status: RelationStatus; custody_review_id?: number }>(
+    `${staffPath}/relations/${relation}/permissions/`, { method: "PATCH", body },
   );
 export const decideRelation = (
   id: number,
@@ -531,32 +637,49 @@ export const decideRelation = (
   reason: string,
   verification_note: string,
 ) =>
-  apiRequest(`${staffPath}/relations/${id}/decision/`, {
+  apiRequest<{ id: number; status: RelationStatus; custody_review_id?: number }>(`${staffPath}/relations/${id}/decision/`, {
     method: "POST",
     body: { status, reason, verification_note },
   });
-export const getStaffRequests = (signal?: AbortSignal, page = 1) =>
-  apiRequest<
-    ItemPaged<FamilyRequest> & {
-      excuses: ExcuseRequest[];
-      corrections: CorrectionRequest[];
-    }
-  >(`${staffPath}/requests/${pageQuery(page)}`, { signal });
+export const getCustodyReviews = (page: number, signal?: AbortSignal) =>
+  apiRequest<Paged<CustodyReview>>(`${staffPath}/custody-reviews/${pageQuery(page)}`, { signal });
+export const decideCustodyReview = (id: number, approve: boolean, note: string) =>
+  apiRequest<{ id: number; status: CustodyReview["status"]; activation_url?: string; delivery_status?: ActivationDeliveryStatus }>(
+    `${staffPath}/custody-reviews/${id}/decision/`, { method: "POST", body: { approve, note } },
+  );
+export type StaffRequestStage = "PENDING" | "FOLLOW_UP" | "CLOSED" | "ALL";
+interface StaffRequestFilters {
+  stage: StaffRequestStage;
+  type: FamilyRequest["type"] | "";
+  search: string;
+}
+export function getStaffRequests(signal: AbortSignal, page: number, filters: StaffRequestFilters) {
+  const params = new URLSearchParams();
+  if (page > 1) params.set("page", String(page));
+  if (filters.stage !== "ALL") params.set("stage", filters.stage);
+  if (filters.type) params.set("type", filters.type);
+  if (filters.search) params.set("search", filters.search);
+  return apiRequest<ItemPaged<FamilyRequest> & {
+    summary: { pending: number; follow_up: number; closed: number; total: number };
+  }>(`${staffPath}/requests/${params.size ? `?${params}` : ""}`, { signal });
+}
+export const getStaffRequest = (type: FamilyRequest["type"], id: number, signal?: AbortSignal) =>
+  apiRequest<FamilyRequest>(`${staffPath}/requests/${type}/${id}/`, { signal });
 export const decideFamilyRequest = (
   type: FamilyRequest["type"],
   id: number,
   decision: string,
   note: string,
-  expected_updated_at?: string | null,
+  version: { expected_updated_at?: string | null; expected_request_updated_at?: string } = {},
 ) =>
-  apiRequest(
+  apiRequest<FamilyRequest>(
     `${staffPath}/${type === "EXCUSE" ? "excuses" : "corrections"}/${id}/decision/`,
     {
       method: "POST",
       body: {
         decision,
         note,
-        ...(expected_updated_at ? { expected_updated_at } : {}),
+        ...version,
       },
     },
   );
@@ -673,3 +796,5 @@ export const requestGlobalMobileChange = (
       },
     },
   );
+export const getOwnRegistrations = (page: number, signal?: AbortSignal) =>
+  apiRequest<Paged<OwnParentRegistration>>(`/parent/registrations/${pageQuery(page)}`, { signal });

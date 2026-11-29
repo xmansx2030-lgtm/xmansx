@@ -13,6 +13,7 @@ from subscriptions.access import BLOCKED, FULL, READ_ONLY, get_school_access_mod
 from subscriptions.entitlements import get_limit, require_capacity
 from subscriptions.models import (
     EntitlementKey,
+    PlanDurationUnit,
     SaaSPlan,
     SchoolSubscription,
     SubscriptionEvent,
@@ -55,6 +56,64 @@ def create_plan(
 
 
 @pytest.mark.django_db
+def test_platform_uses_plan_duration_when_months_is_null(client, platform_admin, make_school):
+    plan = create_plan(platform_admin)
+    plan.duration_value = 7
+    plan.duration_unit = PlanDurationUnit.DAYS
+    plan.save()
+    existing, legacy = make_school(), make_school()
+    client.force_login(platform_admin)
+
+    for school, body, expected in (
+        (existing, {"months": None}, (7, PlanDurationUnit.DAYS)),
+        (legacy, {}, (12, PlanDurationUnit.MONTHS)),
+    ):
+        response = client.post(
+            f"/api/v1/platform/schools/{school.id}/subscription/activate/",
+            {"plan_id": plan.id, **body},
+            content_type="application/json",
+        )
+        assert response.status_code == 200, response.json()
+        contract = SchoolSubscription.objects.get(school=school)
+        assert (contract.duration_value, contract.duration_unit) == expected
+        state = response.json()["subscription"]
+        assert (state["duration_value"], state["duration_unit"]) == expected
+        assert (state["status"], state["access_mode"]) == ("ACTIVE", "FULL")
+
+    response = client.post(
+        "/api/v1/platform/schools/",
+        {
+            "school_name": "مدرسة مدة الباقة",
+            "school_type": "GIRLS",
+            "manager_name": "مديرة المدرسة",
+            "manager_mobile": "0580004321",
+            "plan_id": plan.id,
+            "subscription_mode": "ACTIVE",
+            "months": None,
+        },
+        content_type="application/json",
+    )
+    assert response.status_code == 201, response.json()
+    contract = SchoolSubscription.objects.get(school_id=response.json()["id"])
+    assert contract.ends_at - contract.starts_at == timedelta(days=7)
+
+
+@pytest.mark.django_db
+def test_platform_subscription_inputs_return_validation_errors(client, make_school, platform_admin):
+    school = make_school()
+    client.force_login(platform_admin)
+    url = f"/api/v1/platform/schools/{school.id}/subscription/"
+    for action, field in (("activate", "plan_id"), ("extend", "days")):
+        response = client.post(f"{url}{action}/", {}, content_type="application/json")
+        assert response.status_code == 400
+        assert field in response.json()["details"]
+
+    response = client.get(f"{url}plan-preview/", {"plan_id": "invalid"})
+    assert response.status_code == 400
+    assert "plan_id" in response.json()["details"]
+
+
+@pytest.mark.django_db
 def test_free_plan_can_only_be_used_once_per_school(make_school, platform_admin):
     school = make_school()
     free = create_plan(platform_admin, code="free-once", price="0.00")
@@ -87,7 +146,9 @@ def test_free_plan_can_only_be_used_once_per_school(make_school, platform_admin)
 
 
 @pytest.mark.django_db
-def test_free_plan_cannot_be_reselected_or_extended(make_school, platform_admin):
+def test_free_contract_can_be_extended_but_free_plan_cannot_be_reselected(
+    client, make_school, platform_admin,
+):
     school = make_school()
     paid = create_plan(platform_admin, code="paid-first")
     free = create_plan(platform_admin, code="free-switch", price="0.00")
@@ -102,11 +163,20 @@ def test_free_plan_cannot_be_reselected_or_extended(make_school, platform_admin)
     subscription.refresh_from_db()
     assert subscription.was_free_plan is True
 
-    with pytest.raises(Exception) as extension:
-        subscription_service.extend(
-            school=school, extra_days=30, actor=platform_admin, reason="repeat free use"
-        )
-    assert getattr(extension.value, "code", "") == "FREE_PLAN_ALREADY_USED"
+    client.force_login(platform_admin)
+    old_end = subscription.ends_at
+    response = client.post(
+        f"/api/v1/platform/schools/{school.id}/subscription/extend/",
+        {"days": 30, "reason": "تمديد إداري"},
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.json()
+    subscription.refresh_from_db()
+    assert subscription.ends_at == old_end + timedelta(days=30)
+    assert subscription.was_free_plan is True
+    assert SubscriptionEvent.objects.filter(
+        subscription=subscription, event_type=SubscriptionEventType.EXTENDED, reason="تمديد إداري",
+    ).exists()
 
     subscription_service.change_plan(
         school=school, plan_id=another_paid.id, actor=platform_admin, reason="paid upgrade"
@@ -116,6 +186,38 @@ def test_free_plan_cannot_be_reselected_or_extended(make_school, platform_admin)
             school=school, plan_id=free.id, actor=platform_admin, reason="second free use"
         )
     assert getattr(repeated.value, "code", "") == "FREE_PLAN_ALREADY_USED"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("price", ["0.00", "100.00"])
+@pytest.mark.parametrize("worker_updated_status", [False, True])
+def test_extend_renews_expired_trial_as_the_same_active_contract(
+    client, make_school, platform_admin, price, worker_updated_status,
+):
+    school = make_school()
+    plan = create_plan(platform_admin, price=price)
+    subscription = subscription_service.start_trial(
+        school=school, plan_id=plan.id, actor=platform_admin,
+    )
+    now = timezone.now()
+    subscription.starts_at = subscription.trial_started_at = now - timedelta(days=40)
+    subscription.ends_at = subscription.trial_ends_at = now - timedelta(days=2)
+    if worker_updated_status:
+        subscription.status = SubscriptionStatus.EXPIRED
+    subscription.save()
+    client.force_login(platform_admin)
+    url = f"/api/v1/platform/schools/{school.id}/subscription/"
+
+    response = client.post(f"{url}extend/", {"days": 14}, content_type="application/json")
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["id"] == subscription.id
+    assert response.json()["effective_status"] == SubscriptionStatus.ACTIVE
+    assert SchoolSubscription.objects.filter(school=school).count() == 1
+    subscription.refresh_from_db()
+    assert subscription.ends_at >= now + timedelta(days=14)
+    assert subscription.was_free_plan is (price == "0.00")
+    assert get_school_access_mode(school) == FULL
 
 
 @pytest.mark.django_db

@@ -120,7 +120,8 @@ export function StudentAttendanceProfilePage() {
   const [fromDate, setFromDate] = useState(requestedRange?.from ?? initialDate);
   const [toDate, setToDate] = useState(requestedRange?.to ?? initialDate);
   const [preset, setPresetValue] = useState(requestedRange !== null || initialDate !== currentDate ? "custom" : "today");
-  const [tab, setTab] = useState<Tab>(searchParams.get("tab") === "morning" ? "morning" : "summary");
+  const requestedTab = searchParams.get("tab");
+  const [selectedTab, setTab] = useState<Tab>(requestedTab === "morning" || requestedTab === "leaves" || requestedTab === "warnings" ? requestedTab : "summary");
   const [page, setPage] = useState(1);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [selectedExcuse, setSelectedExcuse] = useState<number | null>(null);
@@ -132,6 +133,7 @@ export function StudentAttendanceProfilePage() {
   ) ?? false;
   const canManageExcuses = canSeeChanges;
   const canSeeLeaves = canSeeChanges;
+  const tab = selectedTab === "leaves" && !canSeeLeaves ? "summary" : selectedTab;
   const range = { fromDate, toDate };
 
   const profile = useQuery({

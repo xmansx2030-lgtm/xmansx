@@ -103,6 +103,9 @@ def _latest_subscription_annotations(now):
         "platform_plan_code": Subquery(
             latest.values("plan__code")[:1], output_field=CharField()
         ),
+        "platform_plan_name": Subquery(
+            latest.values("plan__name_ar")[:1], output_field=CharField()
+        ),
         "platform_ends_at": Subquery(
             latest.values("ends_at")[:1], output_field=DateTimeField()
         ),
@@ -215,7 +218,7 @@ def _platform_school_queryset(*, include_usage: bool = True):
             Prefetch("subscriptions", queryset=subscriptions, to_attr="prefetched_subscriptions"),
             Prefetch("memberships", queryset=managers, to_attr="platform_managers"),
         )
-        .order_by("name")
+        .order_by("name", "id")
     )
 
 
@@ -435,7 +438,8 @@ class SchoolListView(PlatformAPIView):
             choices=["TRIAL", "ACTIVE"], required=False, default="TRIAL"
         )
         trial_days = serializers.IntegerField(required=False, allow_null=True)
-        months = serializers.IntegerField(required=False, default=12)
+        # Explicit null uses the plan duration. Keep the default for older clients.
+        months = serializers.IntegerField(required=False, allow_null=True, default=12, min_value=1)
 
     def get(self, request: Request) -> Response:
         schools = _platform_school_queryset()
@@ -452,7 +456,9 @@ class SchoolListView(PlatformAPIView):
         over_limit_filter = request.query_params.get("over_limit", "").lower() in {
             "1", "true", "yes",
         }
-        if status_filter:
+        if status_filter == "NO_SUBSCRIPTION":
+            schools = schools.filter(platform_effective_status__isnull=True)
+        elif status_filter:
             schools = schools.filter(platform_effective_status=status_filter)
         if plan_filter:
             schools = schools.filter(platform_plan_code=plan_filter)
@@ -766,10 +772,10 @@ class SubscriptionActionView(PlatformAPIView):
     """كل انتقال إجراء صريح — لا PATCH يغيّر الحالة مباشرة (بند 147)."""
 
     class ActionSerializer(serializers.Serializer):
-        plan_id = serializers.IntegerField(required=False)
-        trial_days = serializers.IntegerField(required=False, allow_null=True)
-        days = serializers.IntegerField(required=False)
-        months = serializers.IntegerField(required=False, default=12)
+        plan_id = serializers.IntegerField(required=False, min_value=1)
+        trial_days = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+        days = serializers.IntegerField(required=False, min_value=1)
+        months = serializers.IntegerField(required=False, allow_null=True, default=12, min_value=1)
         reason = serializers.CharField(max_length=300, required=False, allow_blank=True)
 
     def post(self, request: Request, school_id: int, action: str) -> Response:
@@ -777,6 +783,10 @@ class SubscriptionActionView(PlatformAPIView):
         serializer = self.ActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        if action in {"start-trial", "activate", "change-plan"} and "plan_id" not in data:
+            raise serializers.ValidationError({"plan_id": "اختر الباقة."})
+        if action in {"extend", "extend-trial"} and "days" not in data:
+            raise serializers.ValidationError({"days": "أدخل مدة التمديد بالأيام."})
         actor = request.user
         common = {"school": school, "actor": actor, "request": request}
 
@@ -790,7 +800,7 @@ class SubscriptionActionView(PlatformAPIView):
             )
         elif action == "activate":
             subscription = subscription_service.activate(
-                plan_id=data["plan_id"], months=data.get("months", 12), **common
+                plan_id=data["plan_id"], months=data["months"], **common
             )
         elif action == "change-plan":
             subscription = subscription_service.change_plan(
@@ -815,7 +825,7 @@ class SubscriptionActionView(PlatformAPIView):
                 {"code": "NOT_FOUND", "message": "إجراء غير معروف."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        return Response(_subscription_payload(subscription))
+        return Response({**_subscription_payload(subscription), "subscription": subscription_state(school)})
 
 
 class SubscriptionEventsView(PlatformAPIView):
@@ -828,6 +838,7 @@ class SubscriptionEventsView(PlatformAPIView):
                 {
                     "id": event.id,
                     "event_type": event.event_type,
+                    "event_label": event.get_event_type_display(),
                     "reason": event.reason,
                     "metadata": event.metadata,
                     "created_at": event.created_at.isoformat(),
@@ -841,9 +852,14 @@ class PlanChangePreviewView(PlatformAPIView):
     platform_capability = PlatformCapability.SUBSCRIPTIONS_MANAGE
     """معاينة أثر تغيير الباقة قبل التنفيذ — لا تغيير صامت (بنود 85-87)."""
 
+    class QuerySerializer(serializers.Serializer):
+        plan_id = serializers.IntegerField(min_value=1)
+
     def get(self, request: Request, school_id: int) -> Response:
         school = get_object_or_404(School, id=school_id)
-        plan = get_object_or_404(SaaSPlan, id=request.query_params.get("plan_id"))
+        query = self.QuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        plan = get_object_or_404(SaaSPlan, id=query.validated_data["plan_id"])
         usage = get_school_usage(school)
         target = plan_service.plan_entitlements(plan)
         rows = {}
@@ -905,7 +921,7 @@ class PlatformOverviewView(PlatformAPIView):
             ],
             platform_access_ends_at__gte=now,
             platform_access_ends_at__lte=soon,
-        ).order_by("platform_access_ends_at")[:20]
+        )
         return Response(
             {
                 "schools_total": School.objects.count(),
@@ -919,15 +935,17 @@ class PlatformOverviewView(PlatformAPIView):
                     ).count(),
                     "active_devices": AttendanceDevice.objects.filter(is_active=True).count(),
                 },
+                "expiring_soon_count": expiring.count(),
                 "expiring_soon": [
                     {
                         "school_id": row.id,
                         "school_name": row.name,
                         "plan": row.platform_plan_code,
+                        "plan_name": row.platform_plan_name,
                         "ends_at": row.platform_access_ends_at.isoformat(),
                         "days_remaining": max((row.platform_access_ends_at - now).days, 0),
                     }
-                    for row in expiring
+                    for row in expiring.order_by("platform_access_ends_at", "id")[:20]
                 ],
             }
         )

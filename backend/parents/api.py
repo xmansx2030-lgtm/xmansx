@@ -22,7 +22,9 @@ from memberships.selectors import active_memberships_for_user, invited_membershi
 from parents import selectors, services
 from parents import serializers as output
 from parents.access import ParentAPIView, owned_relation_index, parent_scope
+from parents.custody import custody_payload, resolve_custody
 from parents.models import (
+    CustodyReview,
     GuardianRegistrationRequest,
     GuardianStudentRelation,
     ParentRegistrationConfig,
@@ -30,6 +32,7 @@ from parents.models import (
 from parents.rate_limit import consume
 from parents.serializers import (
     ActivationSerializer,
+    GuardianPermissionsSerializer,
     HistorySerializer,
     PasswordChangeSerializer,
     ReceiptSerializer,
@@ -64,6 +67,8 @@ class RegistrationView(APIView):
         serializer = RegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        if request.user.is_authenticated and data["mobile"] != request.user.mobile:
+            raise ApiError("PARENT_ACCOUNT_MOBILE_REQUIRED", "استخدم جوال حسابك الحالي لربط ابن جديد.")
         consume(
             kind="registration-mobile",
             value=data["mobile"],
@@ -94,6 +99,26 @@ class ReceiptView(APIView):
                 applicant_note=serializer.validated_data.get("applicant_note"),
             )
         )
+
+
+class OwnRegistrationsView(ParentAPIView):
+    @extend_schema(responses=output.OwnRegistrationSerializer(many=True))
+    def get(self, request):
+        from schools.models import School
+
+        page = DefaultPagination()
+        with tenant_context(user_id=request.user.id):
+            queryset = GuardianRegistrationRequest.objects.filter(
+                requested_by=request.user,
+            ).order_by("-created_at", "-id").values("id", "school_id", "status", "created_at", "decision_reason")
+            rows = page.paginate_queryset(queryset, request, view=self)
+        names = {}
+        for school_id in {row["school_id"] for row in rows}:
+            with tenant_context(school_id=school_id, user_id=request.user.id):
+                names[school_id] = School.objects.filter(id=school_id).values_list("name", flat=True).first()
+        return page.get_paginated_response([
+            {**row, "school_name": names[row["school_id"]] or "المدرسة"} for row in rows
+        ])
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -153,19 +178,19 @@ class ChildrenView(ParentAPIView):
 
                         detail = selectors.child_day(relation)
                         sync_activity_notifications(relation)
-                        inbox = ParentNotification.objects.filter(
-                            relation=relation,
-                            user=request.user,
-                        ).aggregate(
-                            new_notifications=Count("id", filter=Q(read_at__isnull=True)),
-                            required_actions=Count(
-                                "id",
-                                filter=Q(
-                                    requires_action=True,
-                                    action_completed_at__isnull=True,
+                        inbox = {"new_notifications": 0, "required_actions": 0}
+                        if relation.receive_notifications:
+                            actions = Q(requires_action=True, action_completed_at__isnull=True)
+                            inbox = ParentNotification.objects.filter(
+                                relation=relation,
+                                user=request.user,
+                            ).aggregate(
+                                new_notifications=Count("id", filter=Q(read_at__isnull=True)),
+                                required_actions=Count(
+                                    "id",
+                                    filter=actions if relation.can_submit else Q(pk__isnull=True),
                                 ),
-                            ),
-                        )
+                            )
                         rows.append(
                             {
                                 **detail["child"],
@@ -339,7 +364,7 @@ class StaffRegistrationListView(ParentStaffView):
         operation_id="staff_parent_registrations_list", responses=output.RegistrationPageSerializer
     )
     def get(self, request):
-        queryset = GuardianRegistrationRequest.objects.filter(school=request.school).order_by(
+        queryset = GuardianRegistrationRequest.objects.filter(school=request.school).select_related("student").order_by(
             "-created_at"
         )
         if request.query_params.get("status"):
@@ -412,9 +437,12 @@ class StaffRelationsView(ParentStaffView):
         )
         if request.query_params.get("status"):
             queryset = queryset.filter(status=request.query_params["status"])
+        if search := request.query_params.get("search", "").strip()[:150]:
+            queryset = queryset.filter(student__full_name__icontains=search)
         page = DefaultPagination()
         result = page.paginate_queryset(queryset, request, view=self)
         from accounts.mobile import mask_mobile
+        is_manager = "SCHOOL_MANAGER" in request.membership.role_codes()
 
         return page.get_paginated_response(
             [
@@ -430,6 +458,13 @@ class StaffRelationsView(ParentStaffView):
                     "contact_revision": r.contact_revision,
                     "approval_revision": r.approval_revision,
                     "suspension_reason": r.suspension_reason,
+                    **{
+                        field: getattr(r, field) for field in services.PERMISSION_FIELDS
+                        if field != "pickup_id_last4"
+                    },
+                    "pickup_id_last4": r.pickup_id_last4 if is_manager else "",
+                    "sms_managed": r.student.guardian_sms_managed,
+                    "pickup_managed": r.student.guardian_pickup_managed,
                 }
                 for r in result
             ]
@@ -454,3 +489,44 @@ class StaffRelationDecisionView(ParentStaffView):
                 request=request,
             )
         )
+
+
+class StaffGuardianPermissionsView(ParentStaffView):
+    write_roles = (SchoolRole.SCHOOL_MANAGER,)
+
+    @extend_schema(
+        request=GuardianPermissionsSerializer, responses=output.RelationDecisionResultSerializer,
+    )
+    def patch(self, request, relation_id):
+        serializer = GuardianPermissionsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        relation = services.update_guardian_permissions(
+            school=request.school, membership=request.membership, relation_id=relation_id,
+            data=serializer.validated_data, request=request,
+        )
+        if isinstance(relation, CustodyReview):
+            return Response({"id": relation.relation_id, "status": relation.relation.status,
+                             "custody_review_id": relation.id}, status=202)
+        return Response({"id": relation.id, "status": relation.status})
+
+
+class StaffCustodyReviewsView(ParentStaffView):
+    @extend_schema(responses=output.CustodyReviewSerializer(many=True))
+    def get(self, request):
+        queryset = CustodyReview.objects.filter(school=request.school).select_related(
+            "student", "registration", "relation__user", "proposed_by", "reviewed_by",
+        ).order_by("-created_at", "-id")
+        page = DefaultPagination()
+        rows = page.paginate_queryset(queryset, request, view=self)
+        return page.get_paginated_response([custody_payload(row) for row in rows])
+
+
+class StaffCustodyDecisionView(ParentStaffView):
+    @extend_schema(request=output.CustodyDecisionSerializer, responses=output.CustodyDecisionResultSerializer)
+    def post(self, request, review_id):
+        serializer = output.CustodyDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(resolve_custody(
+            school=request.school, membership=request.membership, review_id=review_id,
+            request=request, **serializer.validated_data,
+        ))

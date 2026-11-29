@@ -15,9 +15,9 @@ logger = logging.getLogger("xmansx.imports")
 @shared_task(name="staff.process_import_job", ignore_result=True)
 def process_staff_import_job(job_id: int) -> str:
     from common.errors import ApiError
-    from common.excel_security import read_rows
+    from common.excel_security import EMPTY_FILE_MESSAGE, read_rows
     from common.tenant_rls import tenant_context
-    from staff.models import StaffImportJob, StaffImportRow, StaffImportStatus
+    from staff.models import StaffImportJob, StaffImportStatus
     from staff.services.imports import pipeline
 
     with tenant_context(bypass=True):
@@ -42,39 +42,19 @@ def process_staff_import_job(job_id: int) -> str:
                 header_row = int(job.summary.get("header_row", 1))
                 raw_rows = read_rows(file_obj, start_row=header_row + 1)
 
+            if not raw_rows:
+                raise ApiError("IMPORT_EMPTY_FILE", EMPTY_FILE_MESSAGE)
             normalized = [
                 pipeline.build_normalized_row(number, values, job.column_mapping)
                 for number, values in raw_rows
             ]
-            pipeline.mark_duplicates_in_file(normalized)
             result = pipeline.categorize_rows(job.school, normalized)
 
             job.rows.all().delete()
-            StaffImportRow.objects.bulk_create(
-                StaffImportRow(
-                    job=job,
-                    row_number=row["row_number"],
-                    mobile=row["mobile"],
-                    data={
-                        k: v for k, v in row.items()
-                        if k not in ("mobile", "errors", "row_number")
-                    },
-                    status=row["status"],
-                    error_codes=row["errors"],
-                    error_message=pipeline.error_message_for(row["errors"]),
-                )
-                for row in result["rows"]
-            )
-
-            summary = result["summary"]
-            job.total_rows = len(result["rows"])
-            job.invalid_rows = summary["errors"]
-            job.duplicate_rows = summary["duplicates"]
-            job.valid_rows = job.total_rows - job.invalid_rows - job.duplicate_rows
-            job.summary = {**job.summary, **summary}
+            pipeline.store_preview(job, result)
             job.status = StaffImportStatus.READY_FOR_REVIEW
             job.validated_at = timezone.now()
-            job.save()
+            job.save(update_fields=["status", "validated_at", "updated_at"])
 
             record_event(
                 AuditAction.STAFF_IMPORT_VALIDATED,

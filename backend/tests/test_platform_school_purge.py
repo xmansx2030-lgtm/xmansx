@@ -15,6 +15,7 @@ from memberships.models import SchoolMembership
 from platform_team.models import PlatformStaffMembership, PlatformStaffRole
 from schools.models import School
 from schools.services.settings import get_or_create_settings
+from staff.models import StaffImportJob
 from subscriptions.models import SaaSPlan
 from subscriptions.services import subscriptions as subscription_service
 from subscriptions.services.school_purge import (
@@ -72,7 +73,10 @@ def test_platform_admin_permanently_deletes_school_data_and_only_orphan_accounts
     plan = SaaSPlan.objects.create(code="purge-test", name_ar="باقة اختبار الحذف")
     subscription_service.start_trial(school=school, plan_id=plan.id, actor=admin, trial_days=10)
 
-    attendance = setup_attendance_env(school, students_count=1)
+    attendance = setup_attendance_env(school, students_count=2)
+    original, duplicate = attendance["students"]
+    duplicate.merged_into = original
+    duplicate.save(update_fields=["merged_into"])
     session = AttendanceSession.objects.create(
         school=school,
         academic_year=attendance["year"],
@@ -155,6 +159,60 @@ def test_platform_admin_permanently_deletes_school_data_and_only_orphan_accounts
     )
     assert deletion_log.school_id is None
     assert deletion_log.actor == admin
+
+
+@pytest.mark.django_db(transaction=True)
+def test_school_purge_preserves_global_login_audit_and_its_actor(
+    client, make_school, make_user, make_membership, application_db_role,
+):
+    school = make_school()
+    admin = make_user("0550008060", is_superuser=True)
+    manager = make_user("0550008061")
+    make_membership(manager, school, ["SCHOOL_MANAGER"])
+    event = AuditLog.objects.create(actor=manager, action=AuditAction.LOGIN_SUCCESS)
+    client.force_login(admin)
+    with connection.cursor() as cursor:
+        cursor.execute(f"SET ROLE {application_db_role}")
+    with override_settings(DATABASE_RLS_ENFORCED=True):
+        response = client.delete(
+            f"/api/v1/platform/schools/{school.id}/",
+            {"confirmation_name": school.name, "acknowledge_permanent_deletion": True},
+            content_type="application/json",
+        )
+    with connection.cursor() as cursor:
+        cursor.execute("RESET ROLE")
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["user_accounts_deleted"] == 0
+    assert not School.objects.filter(pk=school.pk).exists()
+    assert not SchoolMembership.objects.filter(user=manager).exists()
+    assert AuditLog.objects.filter(pk=event.pk, actor=manager, school__isnull=True).exists()
+
+
+@pytest.mark.django_db
+def test_school_purge_preserves_users_who_have_records_in_another_school(
+    client, make_school, make_user, make_membership,
+):
+    admin = make_user("0550008050", is_superuser=True)
+    user = make_user("0550008051")
+    school = make_school("  مدرسة قديمة  ")
+    other_school = make_school()
+    make_membership(user, school, ["SCHOOL_MANAGER"])
+    other_import = StaffImportJob.objects.create(
+        school=other_school, uploaded_by=user, original_filename="test.xlsx"
+    )
+    client.force_login(admin)
+
+    response = client.delete(
+        f"/api/v1/platform/schools/{school.id}/",
+        {"confirmation_name": school.name.strip(), "acknowledge_permanent_deletion": True},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200, response.json()
+    assert not School.objects.filter(pk=school.pk).exists()
+    assert user.__class__.objects.filter(pk=user.pk).exists()
+    assert StaffImportJob.objects.filter(pk=other_import.pk, uploaded_by=user).exists()
 
 
 @pytest.mark.django_db(transaction=True)

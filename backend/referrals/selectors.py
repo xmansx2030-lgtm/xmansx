@@ -87,11 +87,13 @@ def can_view_referral(*, referral, membership, roles) -> bool:
     # الأدوار تتجمع: المشاركة تمنح الرؤية مهما كان الدور الآخر
     if _participated(referral, membership):
         return True
-    if SchoolRole.VICE_PRINCIPAL in role_set:
-        return referral.assigned_vice_membership_id == membership.id
-    if SchoolRole.COUNSELOR in role_set:
-        return referral.assigned_counselor_membership_id == membership.id
-    return False
+    return (
+        SchoolRole.VICE_PRINCIPAL in role_set
+        and referral.assigned_vice_membership_id == membership.id
+    ) or (
+        SchoolRole.COUNSELOR in role_set
+        and referral.assigned_counselor_membership_id == membership.id
+    )
 
 
 def apply_filters(queryset, params):

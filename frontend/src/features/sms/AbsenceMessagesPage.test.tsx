@@ -43,7 +43,8 @@ describe("absence SMS template editor", () => {
     const user = userEvent.setup();
     renderApp("/attendance/absence-messages");
 
-    const editor = await screen.findByLabelText("نص رسالة الغياب الموحد");
+    await screen.findByRole("heading", { name: "قالب رسالة الغياب الكامل" }, { timeout: 20_000 });
+    const editor = screen.getByLabelText("نص رسالة الغياب الموحد");
     expect(editor).toHaveValue(template);
     expect(screen.getByText("أكمل رمزي الاسم والتاريخ مرة واحدة لعرض المعاينة.")).toBeInTheDocument();
 
@@ -95,5 +96,39 @@ describe("absence SMS template editor", () => {
     );
     expect(screen.queryByText(/DREAMS_RESPONSE_UNKNOWN/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /مراجعة إرسال 0 من 0 محدد/ })).toBeDisabled();
+  });
+
+  it("reports confirmed batches if a later batch fails and binds each request to the reviewed school", async () => {
+    const ids = Array.from({ length: 51 }, (_, index) => index + 1);
+    const batches: { expected_school_id: number; student_ids: number[] }[] = [];
+    mockApi({
+      "/auth/me/": {
+        body: buildMe({
+          active_school: { id: 10, name: "ثانوية الأندلس", slug: "andalus" },
+          roles: ["VICE_PRINCIPAL"],
+          memberships: [membership(1, 10, "ثانوية الأندلس", ["VICE_PRINCIPAL"])],
+        }),
+      },
+      "/school/sms/absences/preview/": {
+        body: { ...messagePreview, total: 51, ready_total: 51, candidate_student_ids: ids, selectable_student_ids: ids },
+      },
+      "/school/sms/absences/send/": (request) => {
+        batches.push(JSON.parse(String(request?.body)));
+        return batches.length === 1
+          ? { status: 202, body: { queued: 50, skipped: 0, queue_failed: 0 } }
+          : { status: 409, body: { code: "ACTIVE_SCHOOL_CHANGED", message: "تغيّرت المدرسة النشطة.", details: {} } };
+      },
+    });
+    const user = userEvent.setup();
+    renderApp("/attendance/absence-messages");
+    await user.click(await screen.findByRole("checkbox", { name: /تحديد الكل/ }));
+    await user.click(screen.getByRole("button", { name: /مراجعة إرسال 51/ }));
+    await user.click(screen.getByRole("button", { name: "تأكيد الإرسال" }));
+    expect(await screen.findByText(/نتيجة الدفعات المؤكدة/)).toHaveTextContent("أُدرج 50 مستلم");
+    expect(batches).toMatchObject([
+      { expected_school_id: 10, student_ids: ids.slice(0, 50) },
+      { expected_school_id: 10, student_ids: [51] },
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

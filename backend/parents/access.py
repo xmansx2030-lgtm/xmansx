@@ -47,12 +47,16 @@ def owned_relation_index(user):
                 "school_id",
                 "student_id",
                 "status",
+                "receive_notifications",
             )
         )
 
 
 @contextmanager
-def parent_scope(user, relation_id: int, *, write: bool = False, lock: bool = False):
+def parent_scope(
+    user, relation_id: int, *, write: bool = False, lock: bool = False,
+    submit: bool = False, notifications: bool = False,
+):
     require_password_changed(user)
     with tenant_context(user_id=user.id):
         index = (
@@ -80,12 +84,19 @@ def parent_scope(user, relation_id: int, *, write: bool = False, lock: bool = Fa
             user=user,
             school_id=index["school_id"],
             status=RelationStatus.ACTIVE,
+            can_view=True,
         )
         if write or lock:
             queryset = queryset.select_for_update(of=("self",))
         relation = queryset.select_related("school", "student").first()
         if relation is None or relation.student.school_id != relation.school_id:
             raise not_found()
+        if notifications and not relation.receive_notifications:
+            raise not_found()
+        if submit and not relation.can_submit:
+            raise ApiError(
+                "PARENT_ACTION_NOT_ALLOWED", "هذه العلاقة تتيح المتابعة فقط.", status_code=403,
+            )
         if relation.contact_bound and (
             relation.contact_revision != relation.student.guardian_contact_revision
         ):

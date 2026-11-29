@@ -21,6 +21,7 @@ logger = logging.getLogger("xmansx.imports")
 @shared_task(name="students.process_import_job", ignore_result=True)
 def process_import_job(job_id: int) -> str:
     from common.errors import ApiError
+    from common.excel_security import EMPTY_FILE_MESSAGE
     from common.tenant_rls import tenant_context
     from students.models import ImportJobStatus, StudentImportJob, StudentImportRow
     from students.services.imports import comparison, parser, validation
@@ -51,11 +52,18 @@ def process_import_job(job_id: int) -> str:
                     file_obj,
                     start_row=header_row + 1,
                     import_format=job.summary.get("import_format", "TABULAR"),
+                    source_sheet=next(iter(job.summary.get("source_sheet_names", [])), ""),
                 )
 
+            if not raw_rows:
+                raise ApiError("IMPORT_EMPTY_FILE", EMPTY_FILE_MESSAGE)
             normalized = [
-                validation.build_normalized_row(number, values, job.column_mapping)
-                for number, values in raw_rows
+                {
+                    **validation.build_normalized_row(row.number, row.values, job.column_mapping),
+                    "source_sheet": row.source_sheet,
+                    "source_row": row.source_row,
+                }
+                for row in raw_rows
             ]
             validation.mark_duplicates_in_file(normalized)
             result = comparison.categorize_rows(job.school, job.academic_year, normalized)

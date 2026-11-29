@@ -62,7 +62,7 @@ describe("platform and subscription UI", () => {
   it("shows the platform dashboard for platform admins", async () => {
     mockApi({
       "/auth/me/": {
-        body: buildMe({ is_platform_admin: true, name: "مشرف المنصة" }),
+        body: buildMe({ is_platform_admin: true, is_platform_owner: true, name: "مشرف المنصة" }),
       },
       "/platform/overview/": {
         body: {
@@ -80,14 +80,14 @@ describe("platform and subscription UI", () => {
     const heading = await screen.findByRole("heading", { name: "إدارة المنصة" });
     expect(heading).toBeInTheDocument();
     expect(heading.closest("main")).toHaveClass("px-4", "sm:px-6", "lg:px-8");
-    expect(await screen.findByText("12")).toBeInTheDocument();
-    expect(screen.getByText("900")).toBeInTheDocument();
+    expect(await screen.findByText(new Intl.NumberFormat("ar-SA").format(12))).toBeInTheDocument();
+    expect(screen.getByText(new Intl.NumberFormat("ar-SA").format(900))).toBeInTheDocument();
   });
 
   it("exposes selected platform tabs and supports arrow-key navigation", async () => {
     const user = userEvent.setup();
     mockApi({
-      "/auth/me/": { body: buildMe({ is_platform_admin: true, name: "مشرف المنصة" }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true, name: "مشرف المنصة" }) },
       "/platform/overview/": {
         body: {
           schools_total: 0,
@@ -108,10 +108,35 @@ describe("platform and subscription UI", () => {
     expect(dashboardTab).toHaveAttribute("tabindex", "0");
 
     dashboardTab.focus();
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowDown}");
 
     expect(tabs.getByRole("tab", { name: /المدارس/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel", { name: "المدارس" })).toBeInTheDocument();
+  });
+
+  it("opens filtered schools from the dashboard and loads later pages", async () => {
+    const user = userEvent.setup();
+    const row = { ...SCHOOL, plan_name: null, subscription_status: null };
+    const { calls } = mockApi({
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
+      "/platform/overview/": { body: { schools_total: 26, subscriptions: {}, expiring_soon: [] } },
+      "/platform/plans/": { body: [] },
+      "/platform/schools/?expires_soon=1": { body: { count: 0, next: null, previous: null, results: [] } },
+      "/platform/schools/?page=2": { body: { count: 26, next: null, previous: "/page-1", results: [row] } },
+      "/platform/schools/?status=NO_SUBSCRIPTION": { body: { count: 0, next: null, previous: null, results: [] } },
+      "/platform/schools/": { body: { count: 26, next: "/page-2", previous: null, results: [] } },
+    });
+    renderApp("/platform");
+    await user.click(await screen.findByRole("button", { name: /عرض المدارس التي تنتهي/ }));
+    expect(screen.getByRole("checkbox", { name: "تنتهي قريبًا" })).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "تنتهي قريبًا" }));
+    await user.click(await screen.findByRole("button", { name: "التالي" }));
+    expect(await screen.findByRole("button", { name: new RegExp(SCHOOL.name) })).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("حالة الاشتراك"), "NO_SUBSCRIPTION");
+    await waitFor(() => {
+      expect(calls.some(({ url }) => url.endsWith("/platform/schools/?status=NO_SUBSCRIPTION"))).toBe(true);
+    });
+    expect(screen.queryByRole("button", { name: "السابق" })).not.toBeInTheDocument();
   });
 
   it.each(["/", "/select-school"])(
@@ -119,7 +144,7 @@ describe("platform and subscription UI", () => {
     async (path) => {
       mockApi({
         "/auth/me/": {
-          body: buildMe({ is_platform_admin: true, name: "مشرف المنصة" }),
+          body: buildMe({ is_platform_admin: true, is_platform_owner: true, name: "مشرف المنصة" }),
         },
         "/platform/overview/": {
           body: {
@@ -159,7 +184,7 @@ describe("platform and subscription UI", () => {
   it("creates a girls school, manager, and active subscription in one guided form", async () => {
     const user = userEvent.setup();
     const { calls } = mockApi({
-      "/auth/me/": { body: buildMe({ is_platform_admin: true }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
       "/platform/overview/": {
         body: { schools_total: 0, subscriptions: {}, usage_totals: {}, expiring_soon: [] },
       },
@@ -349,7 +374,7 @@ describe("platform and subscription UI", () => {
       usage: USAGE,
     };
     const { calls } = mockApi({
-      "/auth/me/": { body: buildMe({ is_platform_admin: true }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
       "/platform/overview/": { body: { schools_total: 1, subscriptions: {}, usage_totals: {}, expiring_soon: [] } },
       "/platform/plans/": { body: [PLAN] },
       "/platform/schools/7/subscription/activate/": { body: { id: 8, status: "ACTIVE" } },
@@ -411,7 +436,7 @@ describe("platform and subscription UI", () => {
       usage: USAGE,
     };
     const { calls } = mockApi({
-      "/auth/me/": { body: buildMe({ is_platform_admin: true }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
       "/platform/overview/": {
         body: { schools_total: 1, subscriptions: {}, usage_totals: { active_students: 120, active_staff: 10, active_devices: 4 }, expiring_soon: [] },
       },
@@ -437,7 +462,7 @@ describe("platform and subscription UI", () => {
             has_subscription: true,
             status: "ACTIVE",
             access_mode: "FULL",
-            plan: { code: "basic", name: "الأساسية", billing_period: "ANNUAL" },
+            plan: { code: "older", name: "الباقة السابقة", billing_period: "ANNUAL" },
             starts_at: row.starts_at,
             ends_at: row.ends_at,
             days_remaining: 100,
@@ -463,16 +488,50 @@ describe("platform and subscription UI", () => {
     expect(screen.queryByText("بيانات ولي الأمر")).not.toBeInTheDocument();
     await user.click(screen.getByText("إجراءات متقدمة"));
     await user.click(screen.getByRole("button", { name: "إيقاف" }));
+    expect(screen.getByRole("button", { name: "تأكيد الإجراء" })).toBeDisabled();
+    await user.type(screen.getByLabelText("سبب إجراء الاشتراك"), "طلب المدرسة");
+    await user.click(screen.getByRole("button", { name: "تأكيد الإجراء" }));
     await waitFor(() => {
       expect(calls.some(({ url, init }) => url.includes("/subscription/suspend/") && init?.method === "POST")).toBe(true);
     });
   });
 
-  it("requires typing the exact school name before permanent deletion", async () => {
+  it("defaults an expired school to extension and shows the saved expiry date", async () => {
+    const user = userEvent.setup();
+    const row = { ...SCHOOL, plan_name: PLAN.name_ar, subscription_status: "EXPIRED", usage: USAGE };
+    const end = "2027-01-15T00:00:00Z";
+    const { calls } = mockApi({
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
+      "/platform/overview/": { body: { schools_total: 1, subscriptions: {}, expiring_soon: [] } },
+      "/platform/plans/": { body: [{ ...PLAN, price_amount: "0.00" }] },
+      "/platform/schools/7/subscription/events/": { body: [] },
+      "/platform/schools/7/subscription/extend/": { body: { id: 11, ends_at: end } },
+      "/platform/schools/7/subscription/": { body: { current: null, history: [] } },
+      "/platform/schools/7/": { body: {
+        ...row, school_type: "BOYS", school_status: "ACTIVE", managers: [],
+        subscription: { has_subscription: true, status: "EXPIRED", access_mode: "READ_ONLY", plan: { name: PLAN.name_ar } },
+      } },
+      "/platform/schools/": { body: { count: 1, next: null, previous: null, results: [row] } },
+    });
+
+    renderApp("/platform");
+    await user.click((await screen.findAllByRole("tab", { name: /المدارس/ }))[0]!);
+    await user.click(await screen.findByRole("button", { name: new RegExp(SCHOOL.name) }));
+    expect(await screen.findByLabelText("إجراء الاشتراك")).toHaveValue("extend");
+    await user.click(screen.getByRole("button", { name: "تمديد الاشتراك" }));
+
+    expect(await screen.findByText(/تم التمديد حتى/)).toHaveTextContent(
+      new Intl.DateTimeFormat("ar-SA", { dateStyle: "medium" }).format(new Date(end)),
+    );
+    const request = calls.find(({ url }) => url.endsWith("/subscription/extend/"));
+    expect(JSON.parse(String(request?.init?.body))).toEqual({ days: 30 });
+  });
+
+  it("requires the matching school name when an older record contains surrounding spaces", async () => {
     const user = userEvent.setup();
     const row = {
       id: SCHOOL.id,
-      name: SCHOOL.name,
+      name: `  ${SCHOOL.name}  `,
       slug: SCHOOL.slug,
       school_type: "BOYS",
       school_status: "ACTIVE",
@@ -503,7 +562,7 @@ describe("platform and subscription UI", () => {
       entitlements: {},
     };
     const { calls } = mockApi({
-      "/auth/me/": { body: buildMe({ is_platform_admin: true }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
       "/platform/overview/": { body: { schools_total: 1, subscriptions: {}, usage_totals: {}, expiring_soon: [] } },
       "/platform/plans/": { body: [] },
       "/platform/schools/7/subscription/events/": { body: [] },
@@ -531,7 +590,11 @@ describe("platform and subscription UI", () => {
     const confirmButton = screen.getByRole("button", { name: "تأكيد الحذف النهائي" });
     expect(confirmButton).toBeDisabled();
 
-    await user.type(screen.getByLabelText("اكتب اسم المدرسة للتأكيد"), SCHOOL.name);
+    const confirmation = screen.getByLabelText("اكتب اسم المدرسة للتأكيد");
+    await user.type(confirmation, "مدرسة أخرى");
+    expect(confirmButton).toBeDisabled();
+    await user.clear(confirmation);
+    await user.type(confirmation, SCHOOL.name);
     expect(confirmButton).toBeEnabled();
     await user.click(confirmButton);
 
@@ -602,7 +665,7 @@ describe("platform and subscription UI", () => {
       "/platform/schools/": { body: { count: 1, next: null, previous: null, results: [row] } },
       "/platform/overview/": { body: { schools_total: 1, subscriptions: {}, usage_totals: {}, expiring_soon: [] } },
       "/platform/plans/": { body: [PLAN] },
-      "/auth/me/": { body: buildMe({ is_platform_admin: true }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
     });
 
     renderApp("/platform");
@@ -622,7 +685,7 @@ describe("platform and subscription UI", () => {
     await user.click(screen.getByRole("button", { name: "تأكيد" }));
     expect(await screen.findByText("Xm-Reset-Once")).toBeInTheDocument();
 
-    expect(screen.getByText(/المدرسة محمية بحساب مدير واحد/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "حساب مدير المدرسة" })).toBeInTheDocument();
     expect(screen.queryByLabelText("اسم المدير الجديد")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "تعيين مدير" })).not.toBeInTheDocument();
     expect(calls.some(({ url, init }) => url.endsWith("/platform/schools/7/managers/") && init?.method === "POST")).toBe(false);
@@ -631,18 +694,19 @@ describe("platform and subscription UI", () => {
   it("edits plan limits through the plan editor", async () => {
     const user = userEvent.setup();
     const { calls } = mockApi({
-      "/auth/me/": { body: buildMe({ is_platform_admin: true }) },
+      "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
       "/platform/overview/": {
         body: { schools_total: 0, subscriptions: {}, usage_totals: { active_students: 0, active_staff: 0, active_devices: 0 }, expiring_soon: [] },
       },
       "/platform/plans/1/": { body: PLAN },
-      "/platform/plans/": { body: [PLAN] },
+      "/platform/plans/": { body: [{ ...PLAN, currency: "USD", billing_period: "MONTHLY", entitlements: { ...PLAN.entitlements, MAX_STUDENTS: null } }] },
     });
 
     renderApp("/platform");
     await user.click((await screen.findAllByRole("tab", { name: /الباقات/ }))[0]!);
     await user.click(await screen.findByRole("button", { name: "تعديل" }));
     expect(screen.getByText("داخلية")).toBeInTheDocument();
+    expect(screen.getByLabelText("الحد الأقصى للطلاب")).toHaveValue(null);
     const name = screen.getByPlaceholderText("اسم الباقة");
     await user.clear(name);
     await user.type(name, "الأساسية المحدثة");
@@ -654,11 +718,15 @@ describe("platform and subscription UI", () => {
 
     await waitFor(() => {
       const request = calls.find(({ url, init }) => url.includes("/platform/plans/1/") && init?.method === "PATCH");
-      expect(JSON.parse(String(request?.init?.body))).toMatchObject({
+      const payload = JSON.parse(String(request?.init?.body));
+      expect(payload).toMatchObject({
         is_public: true,
         duration_value: 2,
         duration_unit: "MONTHS",
       });
+      expect(payload).not.toHaveProperty("entitlements");
+      expect(payload).not.toHaveProperty("currency");
+      expect(payload).not.toHaveProperty("billing_period");
     });
   });
 

@@ -1,5 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, BookOpenCheck, FileText, Sunrise } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, ArrowRight, BellRing, BookOpenCheck, CalendarDays, ClipboardList, FileText, GraduationCap, Sunrise } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError } from "@/api/client";
@@ -12,7 +12,6 @@ import { EmptyState } from "@/components/EmptyState";
 import { ErrorState } from "@/components/ErrorState";
 import { SelectField, TextareaField } from "@/components/FormField";
 import { Pagination } from "@/components/Pagination";
-import { PageHeader } from "@/components/PageHeader";
 import { PageSkeleton } from "@/components/Skeleton";
 import { TextField } from "@/components/TextField";
 import { Tabs } from "@/components/Tabs";
@@ -21,8 +20,10 @@ import { REASON_LABELS, type ReasonType } from "@/features/excuses/api";
 import {
   acknowledgePublication,
   acknowledgeWarning,
+  correctionRequestLink,
   createCorrectionRequest,
   createExcuseRequest,
+  excuseRequestLink,
   getChild,
   getHistory,
   getPublications,
@@ -31,13 +32,17 @@ import {
   publicationDownloadUrl,
   uploadRequestAttachment,
   type ChildDetail,
+  type ParentPeriod,
 } from "@/features/parent/api";
 import {
+  AttendanceCounts,
   dateTime,
   DayBadge,
+  displayDate,
   fieldGrid,
-  isIncomplete,
+  hasNoApprovedAttendance,
   surface,
+  studentClass,
   timeOnly,
   todayDate,
 } from "@/features/parent/shared";
@@ -54,30 +59,36 @@ const accessDenied = (error: unknown): error is ApiError =>
   error instanceof ApiError && [401, 403, 404].includes(error.status);
 const interval = adaptivePollingInterval(30_000);
 type AccessErrorHandler = (error: unknown, part?: string) => void;
+function canExcusePeriod(period: ParentPeriod) {
+  return period.status === "ABSENT" && period.session_id !== null && !period.excused;
+}
 
 export function ChildPage() {
   const { relationId } = useParams();
-  const relation = Number(relationId);
-  const [params] = useSearchParams();
   const me = useMe();
+  const userId = me.isSuccess ? me.data.id : undefined;
+  return <ChildProfile key={`${userId}:${relationId}`} relation={Number(relationId)} userId={userId} />;
+}
+
+function ChildProfile({ relation, userId }: { relation: number; userId: number | undefined }) {
+  const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>(
-    tabs.find((item) => item.id === params.get("tab"))?.id ?? "today",
-  );
+  const requestedTab = tabs.find((item) => item.id === params.get("tab"))?.id ?? "today";
   const [revoked, setRevoked] = useState(false);
-  const [date, setDate] = useState(todayDate());
+  const currentDate = todayDate();
+  const [date, setDate] = useState(currentDate);
+  const [historyRange, setHistoryRange] = useState({ from: `${currentDate.slice(0, 7)}-01`, to: currentDate });
+  const validRelation = Number.isSafeInteger(relation) && relation > 0;
   const detail = useQuery({
-    queryKey: parentKey(me.data?.id, "child", relation, "detail", date),
+    queryKey: parentKey(userId, "child", relation, "detail", date),
     queryFn: ({ signal }) => getChild(relation, signal, date),
-    enabled:
-      me.isSuccess &&
-      Number.isSafeInteger(relation) &&
-      relation > 0 &&
-      !revoked,
+    enabled: userId !== undefined && validRelation && !revoked,
+    placeholderData: keepPreviousData,
     refetchInterval: (query) =>
       accessDenied(query.state.error) ? false : interval(query),
     refetchIntervalInBackground: false,
+    refetchOnMount: "always",
     retry: false,
   });
   const refetchDetail = detail.refetch;
@@ -96,12 +107,12 @@ export function ChildPage() {
         const verified = await refetchDetail();
         if (!verified.isError && part) {
           await queryClient.invalidateQueries({
-            queryKey: parentKey(me.data?.id, "child", relation, part),
+            queryKey: parentKey(userId, "child", relation, part),
           });
         }
       })();
     },
-    [refetchDetail, me.data?.id, navigate, queryClient, relation],
+    [refetchDetail, userId, navigate, queryClient, relation],
   );
   useEffect(() => {
     if (detail.isError && accessDenied(detail.error)) {
@@ -111,24 +122,34 @@ export function ChildPage() {
       }
       void Promise.all([
         queryClient.cancelQueries({
-          queryKey: parentKey(me.data?.id, "child", relation),
+          queryKey: parentKey(userId, "child", relation),
         }),
         purgeSensitiveBrowserCaches(),
       ]).then(() => {
         setRevoked(true);
         queryClient.removeQueries({
-          queryKey: parentKey(me.data?.id, "child", relation),
+          queryKey: parentKey(userId, "child", relation),
         });
         // Aggregate pages can contain the same child's names, requests or documents.
         for (const part of ["children", "requests", "notifications"]) {
           queryClient.removeQueries({
-            queryKey: parentKey(me.data?.id, part),
+            queryKey: parentKey(userId, part),
           });
         }
       });
     }
-  }, [detail.isError, detail.error, handleAccessError, me.data?.id, queryClient, relation]);
-  if (revoked || detail.isError)
+  }, [detail.isError, detail.error, handleAccessError, userId, queryClient, relation]);
+  function selectTab(next: Tab) {
+    const nextParams = new URLSearchParams(params);
+    if (next === "today") nextParams.delete("tab");
+    else nextParams.set("tab", next);
+    setParams(nextParams);
+  }
+  function chooseDay(day: string) {
+    setDate(day);
+    selectTab("today");
+  }
+  if (!validRelation || revoked || (detail.isError && accessDenied(detail.error)))
     return (
       <div className="ds-page">
         <Link
@@ -142,51 +163,50 @@ export function ChildPage() {
         </Alert>
       </div>
     );
-  if (detail.isPending) return <PageSkeleton label="جارٍ تحميل مواظبة الابن" />;
   const data = detail.data;
-  return (
-    <div className="ds-page" data-testid="parent-child-detail">
-      <Link
-        to="/parent"
-        className="inline-flex min-h-11 items-center text-sm font-bold text-teal-800"
-      >
-        العودة إلى أبنائي
-      </Link>
-      <PageHeader
-        icon={BookOpenCheck}
-        eyebrow={data.child.school.name}
-        title={data.child.student?.full_name ?? "مواظبة الابن"}
-        description={[
-          data.child.student?.grade_name,
-          data.child.student?.section_name
-            ? `الفصل ${data.child.student.section_name}`
-            : "",
-          data.child.student?.department,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-        badge={<DayBadge day={data.today} />}
-      />
-      <div className={surface}>
-        <TextField
-          label="يوم المتابعة"
-          type="date"
-          value={date}
-          max={todayDate()}
-          onChange={(event) => setDate(event.target.value)}
-        />
+  if (!data) {
+    if (detail.isPending) return <PageSkeleton label="جارٍ تحميل مواظبة الابن" />;
+    return (
+      <div className="parent-page">
+        <ErrorState error={detail.error} />
+        <Button className="w-fit" variant="secondary" onClick={() => void detail.refetch()}>
+          إعادة المحاولة
+        </Button>
+        <Link to="/parent" className="parent-link w-fit">العودة إلى أبنائي</Link>
       </div>
+    );
+  }
+  const fetchingDay = detail.isPlaceholderData;
+  const canSubmit = data.child.can_submit !== false;
+  const tab = !canSubmit && requestedTab === "requests" ? "today" : requestedTab;
+  return (
+    <div className="parent-page" data-testid="parent-child-detail">
+      <Link to="/parent" className="parent-back-link">
+        <ArrowRight aria-hidden size={17} /> العودة إلى أبنائي
+      </Link>
+      <header className="parent-profile">
+        <span className="parent-student-icon"><GraduationCap aria-hidden size={25} /></span>
+        <div className="min-w-0 flex-1">
+          <p className="parent-profile-school">{data.child.school.name}</p>
+          <h1>{data.child.student?.full_name ?? "مواظبة الابن"}</h1>
+          <p className="parent-profile-class">{studentClass(data.child.student)}</p>
+        </div>
+        {tab === "today" && !fetchingDay && (
+          <div className="parent-profile-badge"><DayBadge day={data.today} /></div>
+        )}
+      </header>
       <Tabs
         idPrefix="child"
         value={tab}
-        onChange={setTab}
+        onChange={selectTab}
         label="متابعة الابن"
-        items={tabs.map(({ id, label, Icon }) => ({
+        className="parent-child-tabs"
+        items={tabs.filter(({ id }) => canSubmit || id !== "requests").map(({ id, label, Icon }) => ({
           value: id,
           label: (
             <span className="inline-flex items-center gap-2">
               <Icon aria-hidden size={16} />
-              {label}
+              {id === "today" && date !== currentDate ? "يوم محدد" : label}
             </span>
           ),
         }))}
@@ -197,35 +217,73 @@ export function ChildPage() {
         aria-labelledby={`child-tab-${tab}`}
         className="space-y-4"
       >
-        {tab === "today" && <Today detail={data} />}
-        {tab === "history" && <History relation={relation} onAccessError={handleAccessError} />}
-        {tab === "requests" && (
-          <RequestForms key={date} relation={relation} detail={data} onAccessError={handleAccessError} />
+        {tab === "today" && (
+          <>
+            <div className="parent-card parent-day-toolbar">
+              <div className="flex min-w-0 items-center gap-3">
+                <CalendarDays aria-hidden size={22} className="shrink-0 text-teal-800" />
+                <div>
+                  <h2 className="font-bold">{date === currentDate ? "حضور اليوم" : "تفاصيل الحضور"}</h2>
+                  <time dateTime={date} className="parent-meta">{displayDate(date)}</time>
+                </div>
+              </div>
+              <TextField label="يوم المتابعة" type="date" value={date} max={currentDate}
+                onChange={(event) => { if (event.target.value && event.target.validity.valid) setDate(event.target.value); }}
+              />
+              {date !== currentDate && (
+                <Button variant="secondary" onClick={() => setDate(currentDate)}>العودة إلى اليوم</Button>
+              )}
+            </div>
+            {fetchingDay ? <PageSkeleton label="جارٍ تحميل اليوم المحدد" /> : (
+              <Today detail={data} onSubmitExcuse={canSubmit ? () => {
+                selectTab("requests");
+                document.getElementById("child-tab-requests")?.focus();
+              } : undefined} />
+            )}
+          </>
         )}
-        {tab === "warnings" && <Warnings relation={relation} onAccessError={handleAccessError} />}
-        {tab === "family" && <FamilyContent relation={relation} onAccessError={handleAccessError} />}
+        {tab === "history" && (
+          <History
+            relation={relation}
+            range={historyRange}
+            onRangeChange={setHistoryRange}
+            onAccessError={handleAccessError}
+            onSelectDay={chooseDay}
+          />
+        )}
+        {tab === "requests" && (
+          <RequestForms relation={relation} detail={data} date={date} onDateChange={setDate} fetchingDay={fetchingDay} onAccessError={handleAccessError} />
+        )}
+        {tab === "warnings" && <Warnings relation={relation} canSubmit={canSubmit} onAccessError={handleAccessError} />}
+        {tab === "family" && <FamilyContent relation={relation} canSubmit={canSubmit} onAccessError={handleAccessError} />}
       </section>
     </div>
   );
 }
 
-function Today({ detail }: { detail: ChildDetail }) {
+const periodLabels: Record<string, string> = {
+  NOT_STARTED: "لم تبدأ الحصة",
+  NOT_RECORDED: "لم يُسجّل حضور وغياب الحصة بعد",
+  IN_PROGRESS: "بانتظار اعتماد الحضور",
+};
+
+function Today({ detail, onSubmitExcuse }: { detail: ChildDetail; onSubmitExcuse?: () => void }) {
   const morning = detail.morning;
+  const waitingForAttendance = hasNoApprovedAttendance(detail.today);
+  const hasSchedule = detail.today.expected_periods > 0;
+  const canSubmitExcuse = onSubmitExcuse && detail.today.absence_status !== "PARTIAL"
+    && detail.periods.some(canExcusePeriod);
   return (
     <>
-      {isIncomplete(detail.today) && (
-        <Alert tone="warning" title="لم يعتمد تحضير اليوم">
-          ستظهر حالة اليوم بعد اعتماد تحضير حصة واحدة على الأقل.
+      {waitingForAttendance && hasSchedule && (
+        <Alert tone="warning" title="بانتظار أول حصة معتمدة">
+          ستظهر الأعداد بعد أن تعتمد المدرسة سجل الحضور والغياب لأول حصة.
         </Alert>
       )}
-      <p className="text-sm text-slate-600">
-        حالة اليوم بحسب الحصص المعتمدة فقط. حضور أي حصة يجعل اليوم حاضرًا،
-        والحصص التي لم يعتمد تحضيرها لا تدخل في الحساب.
-      </p>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <section className={surface}>
-          <h2 className="font-black">الحضور الصباحي</h2>
-          <p className="mt-3 text-lg font-bold">
+      <div className="parent-day-grid">
+        <section className="parent-card">
+          <h2 className="parent-card-heading"><Sunrise aria-hidden size={20} /> الوصول إلى المدرسة</h2>
+          <p className="parent-metric-value">
             {morning.arrival_time
               ? `وقت الوصول: ${timeOnly(morning.arrival_time)}`
               : "لم تسجل بصمة وصول"}
@@ -237,67 +295,72 @@ function Today({ detail }: { detail: ChildDetail }) {
                 : "لا يوجد تأخر صباحي محتسب"}
             </p>
           )}
-          <p className="mt-3 text-xs text-slate-500">
+          <p className="parent-meta mt-3">
             {!morning.arrival_time
               ? "غياب بصمة الوصول لا يعني غياب الطالب عن المدرسة."
               : `آخر تحديث: ${dateTime(morning.updated_at)}`}
           </p>
         </section>
-        <section className={surface}>
-          <h2 className="font-black">الحصص المعتمدة اليوم</h2>
-          <p className="mt-3 text-2xl font-black text-teal-800">
-            {detail.today.submitted_periods}{" "}
-            {detail.today.expected_periods > 0 && (
-              <span className="text-base font-medium text-slate-500">
-                من {detail.today.expected_periods}
-              </span>
-            )}
-          </p>
-          <p className="mt-2 text-sm">
-            حضور: {detail.today.present_periods} · غياب:{" "}
-            {detail.today.absent_periods}
-          </p>
-          <p className="mt-3 text-xs text-slate-500">
-            آخر تحديث: {dateTime(detail.today.updated_at)}
-          </p>
+        <section className="parent-card">
+          <h2 className="parent-card-heading"><BookOpenCheck aria-hidden size={20} /> حضور الحصص</h2>
+          {(hasSchedule || !waitingForAttendance) ? (
+            <>
+              <p className="parent-metric-value">
+                {detail.today.submitted_periods}{" "}
+                {hasSchedule && (
+                  <span className="text-base font-medium text-slate-500">
+                    من {detail.today.expected_periods}
+                  </span>
+                )}
+              </p>
+              <p className="parent-meta mt-1">حصص اعتمدت المدرسة سجل حضورها</p>
+              {!waitingForAttendance && (
+                <div className="mt-3"><AttendanceCounts day={detail.today} /></div>
+              )}
+            </>
+          ) : (
+            <p className="parent-meta mt-3">لا توجد حصص معتمدة لهذا التاريخ.</p>
+          )}
+          {detail.today.updated_at && <p className="parent-meta mt-3">آخر تحديث {dateTime(detail.today.updated_at)}</p>}
         </section>
       </div>
-      <section className={surface}>
-        <h2 className="mb-4 text-lg font-black">تفاصيل الحصص</h2>
+      <section className="parent-card">
+        <div className="parent-section-heading">
+          <h2 className="parent-card-heading">تفاصيل الحصص</h2>
+          {canSubmitExcuse && (
+            <Button variant="secondary" onClick={onSubmitExcuse}>
+              <FileText aria-hidden size={17} /> تقديم عذر لهذا اليوم
+            </Button>
+          )}
+        </div>
+        {detail.periods.some((period) => period.status in periodLabels) && (
+          <p className="parent-meta mt-2">تُحسب الحصص التي اعتمدتها المدرسة فقط ضمن أعداد الحضور والغياب.</p>
+        )}
         {detail.periods.length === 0 ? (
           <EmptyState
             compact
-            title="لا توجد حصص لهذا اليوم"
-            description="ستظهر الحصص وفق الجدول الدراسي المسجل."
+            title="لا توجد حصص لهذا التاريخ"
+            description="يمكنك اختيار يوم دراسي آخر من حقل يوم المتابعة."
           />
         ) : (
-          <ul className="space-y-3">
+          <ul className="parent-period-list">
             {detail.periods.map((period) => (
               <li
                 key={period.sequence}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4"
+                className="parent-period-row"
               >
                 <div>
                   <h3 className="font-bold">
                     {period.name || `الحصة ${period.sequence}`}
                   </h3>
-                  <p dir="ltr" className="mt-1 text-xs text-slate-500">
-                    {period.start_time ?? "—"} – {period.end_time ?? "—"}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    آخر تحديث: {dateTime(period.updated_at)}
-                  </p>
+                  {period.start_time && period.end_time && (
+                    <p className="parent-meta mt-1"><bdi>{period.start_time} – {period.end_time}</bdi></p>
+                  )}
                 </div>
-                <Badge
-                  tone={
-                    period.status === "ABSENT"
-                      ? "danger"
-                      : period.status === "PRESENT"
-                        ? "success"
-                        : "warning"
-                  }
-                >
-                  {period.status_label}
+                <Badge tone={period.status === "ABSENT" ? period.excused ? "warning" : "danger" : period.status === "PRESENT" ? "success" : "neutral"}>
+                  {period.excused && period.status === "ABSENT"
+                    ? "غائب بعذر"
+                    : periodLabels[period.status] ?? period.status_label}
                 </Badge>
               </li>
             ))}
@@ -307,15 +370,23 @@ function Today({ detail }: { detail: ChildDetail }) {
     </>
   );
 }
-function History({ relation, onAccessError }: { relation: number; onAccessError: AccessErrorHandler }) {
+type HistoryRange = { from: string; to: string };
+
+function History({ relation, range, onRangeChange, onAccessError, onSelectDay }: {
+  relation: number;
+  range: HistoryRange;
+  onRangeChange: (range: HistoryRange) => void;
+  onAccessError: AccessErrorHandler;
+  onSelectDay: (day: string) => void;
+}) {
   const me = useMe();
   const current = todayDate();
-  const [from, setFrom] = useState(`${current.slice(0, 7)}-01`);
-  const [to, setTo] = useState(current);
+  const { from, to } = range;
+  const validRange = !!from && !!to && from <= to && to <= current;
   const history = useQuery({
     queryKey: parentKey(me.data?.id, "child", relation, "history", from, to),
     queryFn: ({ signal }) => getHistory(relation, from, to, signal),
-    enabled: !!from && !!to && from <= to,
+    enabled: validRange,
     retry: false,
   });
   useEffect(() => {
@@ -323,13 +394,13 @@ function History({ relation, onAccessError }: { relation: number; onAccessError:
   }, [history.isError, history.error, onAccessError]);
   return (
     <div className="space-y-4">
-      <div className={`${surface} ${fieldGrid}`}>
+      <div className={`parent-card parent-history-filter ${fieldGrid}`}>
         <TextField
           label="من تاريخ"
           type="date"
           value={from}
           max={to}
-          onChange={(event) => setFrom(event.target.value)}
+          onChange={(event) => onRangeChange({ ...range, from: event.target.value })}
         />
         <TextField
           label="إلى تاريخ"
@@ -337,33 +408,30 @@ function History({ relation, onAccessError }: { relation: number; onAccessError:
           value={to}
           min={from}
           max={current}
-          onChange={(event) => setTo(event.target.value)}
+          onChange={(event) => onRangeChange({ ...range, to: event.target.value })}
         />
       </div>
-      {history.isPending && <PageSkeleton />}
+      {!validRange && <Alert tone="warning" title="اختر تاريخ بداية ونهاية صالحين لعرض السجل" />}
+      {validRange && history.isPending && <PageSkeleton />}
       {history.isError && <ErrorState error={history.error} />}
       {history.isSuccess && (
         <>
-          <section className={surface}>
-            <h2 className="font-black">ملخص الفترة</h2>
-            <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <section className="parent-card">
+            <h2 className="parent-card-heading">ملخص الفترة</h2>
+            <dl className="parent-history-metrics">
               {[
                 ["أيام الحضور", history.data.summary.present_days],
                 ["أيام الغياب الكامل", history.data.summary.full_absence_days],
                 [
-                  "أيام الحضور مع غياب جزئي",
+                  "أيام غاب فيها عن بعض الحصص",
                   history.data.summary.partial_absence_days,
                 ],
-                ["حصص بعذر", history.data.summary.excused_absent_periods],
-                ["حصص دون عذر", history.data.summary.unexcused_absent_periods],
                 ["أيام التأخر الصباحي", history.data.summary.morning_late_days],
                 [
                   "دقائق التأخر المحتسبة",
                   history.data.summary.counted_late_minutes,
                 ],
-                ["الحصص الحاضرة", history.data.summary.present_periods],
-                ["الحصص الغائبة", history.data.summary.absent_periods],
-                ["أيام غير مكتملة", history.data.summary.undetermined_days],
+                ["أيام بلا حصص معتمدة", history.data.summary.undetermined_days],
               ].map(([label, value]) => (
                 <div key={String(label)}>
                   <dt className="text-xs text-slate-500">{label}</dt>
@@ -371,40 +439,52 @@ function History({ relation, onAccessError }: { relation: number; onAccessError:
                 </div>
               ))}
             </dl>
-            <p className="mt-4 text-xs text-slate-500">
-              أيام الحضور تشمل أيام الحضور مع غياب جزئي. يعتمد التصنيف على
-              الحصص المعتمدة دون اشتراط تحضير جميع حصص الجدول.
+            <p className="parent-meta mt-3">
+              تشمل أيام الحضور كل يوم سجّلت فيه المدرسة حضور الطالب في حصة واحدة على الأقل.
             </p>
+            <details className="parent-disclosure mt-3">
+              <summary>إحصاءات الحصص</summary>
+              <dl className="parent-history-metrics mb-3">
+                {[
+                  ["الحصص الحاضرة", history.data.summary.present_periods],
+                  ["الحصص الغائبة", history.data.summary.absent_periods],
+                  ["حصص بعذر", history.data.summary.excused_absent_periods],
+                  ["حصص دون عذر", history.data.summary.unexcused_absent_periods],
+                ].map(([label, value]) => (
+                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                ))}
+              </dl>
+            </details>
           </section>
           {history.data.results.length ? (
-            <div className="space-y-3">
+            <section className="parent-card">
+              <h2 className="parent-card-heading">الأيام المسجلة</h2>
               {history.data.results.map((day) => (
-                <article key={day.date} className={surface}>
-                  <div className="flex flex-wrap justify-between gap-3">
-                    <h3 dir="ltr" className="font-bold">
-                      {day.date}
-                    </h3>
-                    <DayBadge day={day} />
+                <article key={day.date} className="parent-history-row">
+                  <div className="min-w-0">
+                    <h3 className="mb-1 font-bold"><time dateTime={day.date}>{displayDate(day.date)}</time></h3>
+                    {!hasNoApprovedAttendance(day) && (
+                      <p className="parent-meta">
+                        حصص الغياب {day.absent_periods}
+                        {day.absent_periods > 0 && ` (بعذر ${day.excused_absent_periods})`}
+                      </p>
+                    )}
+                    {!!day.morning?.counted_late_minutes && (
+                      <p className="parent-meta">تأخر {day.morning.counted_late_minutes} دقيقة</p>
+                    )}
                   </div>
-                  <p className="mt-3 text-sm">
-                    حصص معتمدة: {day.submitted_periods}
-                    {day.expected_periods > 0 ? ` / ${day.expected_periods}` : ""}{" "}
-                    · حضور: {day.present_periods} · غياب: {day.absent_periods}
-                  </p>
-                  <p className="mt-2 text-xs text-slate-500">
-                    بعذر: {day.excused_absent_periods} · دون عذر:{" "}
-                    {day.unexcused_absent_periods}
-                    {day.morning?.arrival_time
-                      ? ` · تأخر صباحي: ${day.morning.counted_late_minutes} دقيقة`
-                      : ""}
-                  </p>
+                  <DayBadge day={day} />
+                  <Button variant="ghost" onClick={() => onSelectDay(day.date)}
+                    aria-label={`عرض يوم ${displayDate(day.date)}`}>
+                    عرض اليوم
+                  </Button>
                 </article>
               ))}
-            </div>
+            </section>
           ) : (
             <EmptyState
               title="لا توجد أيام مسجلة في الفترة"
-              description="اختر فترة أخرى أو انتظر اعتماد التحضير."
+              description="يمكنك اختيار فترة أخرى لعرض سجلات الحضور."
             />
           )}
         </>
@@ -415,15 +495,21 @@ function History({ relation, onAccessError }: { relation: number; onAccessError:
 function RequestForms({
   relation,
   detail,
+  date,
+  onDateChange,
+  fetchingDay,
   onAccessError,
 }: {
   relation: number;
   detail: ChildDetail;
+  date: string;
+  onDateChange: (date: string) => void;
+  fetchingDay: boolean;
   onAccessError: AccessErrorHandler;
 }) {
   const me = useMe();
   const queryClient = useQueryClient();
-  const [date, setDate] = useState(detail.today.date);
+  const [kind, setKind] = useState<"excuse" | "correction">("excuse");
   const [reason, setReason] = useState<ReasonType>("MEDICAL_REPORT");
   const [notes, setNotes] = useState("");
   const [scope, setScope] = useState("");
@@ -432,14 +518,20 @@ function RequestForms({
   const [created, setCreated] = useState<number | null>(null);
   const [session, setSession] = useState("");
   const [objection, setObjection] = useState("");
+  const excusablePeriods = detail.periods.filter(canExcusePeriod);
+  const partialAbsence = detail.today.absence_status === "PARTIAL";
+  const selectedScope = excusablePeriods.some((period) => String(period.period_sequence) === scope)
+    ? scope : "";
   const upload = useMutation({
     mutationFn: ({
       request,
       attachment,
+      token,
     }: {
       request: number;
       attachment: File;
-    }) => uploadRequestAttachment(relation, request, attachment),
+      token: string;
+    }) => uploadRequestAttachment(relation, request, attachment, token),
     onError: (error) => onAccessError(error),
     onSuccess: () =>
       void queryClient.invalidateQueries({
@@ -447,21 +539,20 @@ function RequestForms({
       }),
   });
   const excuse = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ periodSequence, attachment }: {
+      periodSequence: number | null;
+      attachment: { file: File; token: string } | null;
+    }) =>
       createExcuseRequest(relation, {
         reason_type: reason,
         notes: notes.trim(),
-        targets: [
-          {
-            attendance_date: date,
-            period_sequence: scope ? Number(scope) : null,
-          },
-        ],
+        targets: [{ attendance_date: date, period_sequence: periodSequence }],
+        ...(attachment ? { attachment_token: attachment.token } : {}),
       }),
     onError: (error) => onAccessError(error),
-    onSuccess: (request) => {
+    onSuccess: (request, { attachment }) => {
       setCreated(request.id);
-      if (file) upload.mutate({ request: request.id, attachment: file });
+      if (attachment) upload.mutate({ request: request.id, attachment: attachment.file, token: attachment.token });
       void queryClient.invalidateQueries({
         queryKey: parentKey(me.data?.id, "requests"),
       });
@@ -478,9 +569,15 @@ function RequestForms({
   });
   function submitExcuse(event: FormEvent) {
     event.preventDefault();
+    if (fetchingDay || excuse.isPending || partialAbsence || !excusablePeriods.length) return;
     setError("");
     if (!date || !notes.trim()) {
       setError("اختر يوم الغياب واكتب سبب العذر.");
+      return;
+    }
+    if (scope && !selectedScope) {
+      setScope("");
+      setError("اختر حصة غياب لتقديم العذر.");
       return;
     }
     if (
@@ -493,31 +590,61 @@ function RequestForms({
       );
       return;
     }
-    excuse.mutate();
+    excuse.mutate({
+      periodSequence: selectedScope ? Number(selectedScope) : null,
+      attachment: file ? { file, token: crypto.randomUUID() } : null,
+    });
   }
   const absent = detail.periods.filter(
     (period) => period.status === "ABSENT" && period.session_id,
   );
+  const selectedSession = absent.some((period) => String(period.session_id) === session) ? session : "";
+  const busy = excuse.isPending || upload.isPending || correction.isPending;
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-2">
-      <section className={surface}>
-        <h2 className="text-lg font-black">تقديم عذر</h2>
-        <p className="my-3 text-sm leading-7 text-slate-600">
-          تراجع المدرسة الطلب. اعتماد العذر لا يغير حقيقة الغياب المسجلة.
-        </p>
+    <div className="parent-card parent-request">
+      <h2 className="parent-card-heading">ما نوع الطلب؟</h2>
+      <div className="parent-request-options" role="group" aria-label="نوع الطلب">
+        <button type="button" aria-pressed={kind === "excuse"} disabled={busy} onClick={() => setKind("excuse")}>
+          <FileText aria-hidden size={20} /> تقديم عذر
+        </button>
+        <button type="button" aria-pressed={kind === "correction"} disabled={busy} onClick={() => setKind("correction")}>
+          <ClipboardList aria-hidden size={20} /> مراجعة تسجيل الحضور
+        </button>
+      </div>
+      {!(kind === "excuse" ? created : correction.isSuccess) && (
+        <TextField
+          label="تاريخ الغياب"
+          type="date"
+          required
+          value={date}
+          max={todayDate()}
+          disabled={busy}
+          onChange={(event) => {
+            const input = event.target;
+            if (!input.value || !input.validity.valid) return;
+            onDateChange(input.value);
+            setScope("");
+            setSession("");
+          }}
+        />
+      )}
+      <section aria-label="تقديم عذر" hidden={kind !== "excuse"}>
         {created ? (
-          <>
+          <div className="parent-request-receipt">
             <Alert
-              tone="success"
-              title={`تم إرسال طلب العذر #${created}`}
+              tone={excuse.variables?.attachment && !upload.isSuccess ? "info" : "success"}
+              title={excuse.variables?.attachment && !upload.isSuccess
+                ? `سُجّل طلب العذر #${created} وبانتظار المرفق`
+                : `تم إرسال طلب العذر #${created}`}
               live
-            />
-            <Link
-              to="/parent/requests"
-              className="mt-3 inline-flex min-h-11 items-center font-bold text-teal-800"
             >
-              متابعة القرار
-            </Link>
+              {(!excuse.variables?.attachment || upload.isSuccess) && "تراجع المدرسة العذر، ويمكنك متابعة النتيجة من تفاصيل الطلب."}
+            </Alert>
+            {!upload.isPending && (
+              <Link to={excuseRequestLink(relation, created)} className="parent-link parent-link-primary">
+                متابعة حالة الطلب <ArrowLeft aria-hidden size={17} />
+              </Link>
+            )}
             {upload.isPending && <p role="status">جارٍ رفع المرفق...</p>}
             {upload.isError && (
               <>
@@ -525,8 +652,7 @@ function RequestForms({
                 <Button
                   variant="secondary"
                   onClick={() => {
-                    if (file)
-                      upload.mutate({ request: created, attachment: file });
+                    if (upload.variables) upload.mutate(upload.variables);
                   }}
                 >
                   إعادة رفع المرفق
@@ -536,29 +662,25 @@ function RequestForms({
             {upload.isSuccess && (
               <p className="text-sm text-emerald-800">تم رفع المرفق.</p>
             )}
-          </>
+          </div>
+        ) : !fetchingDay && partialAbsence ? (
+          <Alert tone="info" title="أعذار ولي الأمر متاحة للغياب الكامل">
+            يمكنك اختيار تاريخ غياب كامل. إذا كان تسجيل إحدى الحصص غير صحيح، يمكنك طلب مراجعته.
+          </Alert>
+        ) : !fetchingDay && !excusablePeriods.length ? (
+          <EmptyState compact title="لا توجد حصص غياب تحتاج إلى عذر" description="يمكنك اختيار تاريخ آخر للتحقق من حصص الغياب المعتمدة فيه." />
         ) : (
-          <form className="space-y-4" onSubmit={submitExcuse} noValidate>
-            <TextField
-              label="تاريخ الغياب"
-              type="date"
-              required
-              value={date}
-              max={todayDate()}
-              onChange={(event) => {
-                setDate(event.target.value);
-                setScope("");
-              }}
-            />
+          <form className="space-y-4" onSubmit={submitExcuse} noValidate aria-busy={fetchingDay}>
             <SelectField
               label="نطاق العذر"
-              value={scope}
+              value={fetchingDay ? "" : selectedScope}
+              disabled={fetchingDay}
               onChange={(event) => setScope(event.target.value)}
             >
-              <option value="">اليوم كاملاً</option>
-              {detail.periods.map((period) => (
-                <option key={period.sequence} value={period.sequence}>
-                  {period.name}
+              <option value="">{fetchingDay ? "جارٍ تحميل الحصص…" : "اليوم كاملاً"}</option>
+              {!fetchingDay && excusablePeriods.map((period) => (
+                <option key={period.sequence} value={period.period_sequence}>
+                  {period.name || `الحصة ${period.sequence}`}
                 </option>
               ))}
             </SelectField>
@@ -586,6 +708,7 @@ function RequestForms({
                 className="mt-2 block w-full min-w-0 text-sm"
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png"
+                disabled={excuse.isPending}
                 onChange={(event) => setFile(event.target.files?.[0] ?? null)}
               />
             </label>
@@ -594,42 +717,40 @@ function RequestForms({
             </p>
             {error && <Alert tone="danger" title={error} />}
             {excuse.isError && <ErrorState error={excuse.error} />}
-            <Button type="submit" fullWidth loading={excuse.isPending}>
+            <Button type="submit" fullWidth disabled={fetchingDay} loading={excuse.isPending}>
               إرسال طلب العذر
             </Button>
           </form>
         )}
       </section>
-      <section className={surface}>
-        <h2 className="text-lg font-black">طلب مراجعة الحضور</h2>
-        <p className="my-3 text-sm leading-7 text-slate-600">
-          إذا كان الابن حاضراً وسجل غائباً، اطلب مراجعة المدرسة للحصة. الطلب لا
-          يعدل الحضور مباشرة.
-        </p>
+      <section aria-label="مراجعة تسجيل الحضور" hidden={kind !== "correction"}>
         {correction.isSuccess ? (
-          <Alert
-            tone="success"
-            title={`تم إرسال طلب المراجعة #${correction.data.id}`}
-            live
-          />
+          <div className="parent-request-receipt">
+            <Alert tone="success" title={`تم إرسال طلب المراجعة #${correction.data.id}`} live />
+            <Link to={correctionRequestLink(relation, correction.data.id)} className="parent-link parent-link-primary">
+              متابعة حالة الطلب <ArrowLeft aria-hidden size={17} />
+            </Link>
+          </div>
+        ) : fetchingDay ? (
+          <PageSkeleton label="جارٍ تحميل حصص اليوم المحدد" />
         ) : absent.length ? (
           <form
             className="space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
-              if (session && objection.trim()) correction.mutate();
+              if (!correction.isPending && selectedSession && objection.trim()) correction.mutate();
             }}
           >
             <SelectField
               label="حصة الغياب المطلوب مراجعتها"
               required
-              value={session}
+              value={selectedSession}
               onChange={(event) => setSession(event.target.value)}
             >
               <option value="">اختر الحصة</option>
               {absent.map((period) => (
                 <option key={period.sequence} value={period.session_id ?? ""}>
-                  {period.name} · {period.attendance_date}
+                  {period.name || `الحصة ${period.sequence}`}
                 </option>
               ))}
             </SelectField>
@@ -648,15 +769,15 @@ function RequestForms({
         ) : (
           <EmptyState
             compact
-            title="لا يوجد غياب معتمد اليوم"
-            description="تتاح المراجعة للحصص التي سجل فيها الغياب بعد اعتماد التحضير."
+            title="لا يوجد غياب معتمد في هذا التاريخ"
+            description="اختر تاريخ الحصة التي تريد من المدرسة مراجعتها."
           />
         )}
       </section>
     </div>
   );
 }
-function Warnings({ relation, onAccessError }: { relation: number; onAccessError: AccessErrorHandler }) {
+function Warnings({ relation, canSubmit, onAccessError }: { relation: number; canSubmit: boolean; onAccessError: AccessErrorHandler }) {
   const me = useMe();
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -671,10 +792,14 @@ function Warnings({ relation, onAccessError }: { relation: number; onAccessError
   const ack = useMutation({
     mutationFn: (id: number) => acknowledgeWarning(relation, id),
     onError: (error) => onAccessError(error, "warnings"),
-    onSuccess: () =>
+    onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: parentKey(me.data?.id, "child", relation, "warnings"),
-      }),
+      });
+      for (const part of ["notifications", "children"]) {
+        void queryClient.invalidateQueries({ queryKey: parentKey(me.data?.id, part) });
+      }
+    },
   });
   return (
     <>
@@ -725,7 +850,7 @@ function Warnings({ relation, onAccessError }: { relation: number; onAccessError
                     <p className="mt-3 text-sm font-bold text-emerald-800">
                       تم تأكيد الاطلاع: {dateTime(warning.acknowledged_at)}
                     </p>
-                  ) : (
+                  ) : canSubmit ? (
                     <>
                       <p className="my-3 text-xs text-slate-500">
                         تأكيد الاطلاع يسجل علمك بالإنذار ولا يعني الموافقة على
@@ -738,7 +863,7 @@ function Warnings({ relation, onAccessError }: { relation: number; onAccessError
                         تأكيد الاطلاع على الإنذار
                       </Button>
                     </>
-                  )}
+                  ) : null}
                 </>
               )}
             </article>
@@ -758,7 +883,7 @@ function Warnings({ relation, onAccessError }: { relation: number; onAccessError
     </>
   );
 }
-function FamilyContent({ relation, onAccessError }: { relation: number; onAccessError: AccessErrorHandler }) {
+function FamilyContent({ relation, canSubmit, onAccessError }: { relation: number; canSubmit: boolean; onAccessError: AccessErrorHandler }) {
   const me = useMe();
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -810,7 +935,7 @@ function FamilyContent({ relation, onAccessError }: { relation: number; onAccess
                   عرض المستند المنشور
                 </a>
               )}
-              {!publication.acknowledged_at ? (
+              {!publication.acknowledged_at && canSubmit && (
                 <Button
                   className="mt-3"
                   loading={ack.isPending}
@@ -818,7 +943,8 @@ function FamilyContent({ relation, onAccessError }: { relation: number; onAccess
                 >
                   تأكيد الاطلاع على الرسالة
                 </Button>
-              ) : (
+              )}
+              {publication.acknowledged_at && (
                 <p className="mt-3 text-sm font-bold text-emerald-800">
                   تم تأكيد الاطلاع
                 </p>

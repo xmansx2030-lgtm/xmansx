@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }}</title>
+  <style>
+    @page {
+      size: A4 {% if landscape %}landscape{% else %}portrait{% endif %};
+      margin: 12mm 12mm 15mm;
+      @bottom-center {
+        content: "صفحة " counter(page) " من " counter(pages);
+        direction: rtl;
+        color: #4b5b58;
+        font-size: 9pt;
+      }
+    }
+    body { margin: 0; color: #102420; font: 9pt/1.45 "Noto Sans Arabic", Arial, sans-serif; }
+    h1 { margin: 0 0 2mm; color: #134a45; font-size: 18pt; }
+    header { margin-bottom: 4mm; border-bottom: 1px solid #c7ded9; padding-bottom: 3mm; break-inside: avoid; }
+    header p { margin: 1mm 0; }
+    .range { direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
+    table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; }
+    th, td { padding: 1.25mm 1.5mm; text-align: right; vertical-align: top; overflow-wrap: anywhere; }
+    th { background: #134a45; color: white; }
+    td { border-bottom: 1px solid #dce4e2; }
+    tbody tr:nth-child(even) { background: #f1f7f6; }
+    .empty { text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>{{ title }}</h1>
+    <p>{{ school_name }}</p>
+    <p>الفترة <span class="range">{{ date_range.from_date }}</span> إلى <span class="range">{{ date_range.to_date }}</span></p>
+    <p>النطاق {{ scope_label }} · عدد النتائج المطابقة {{ count }}</p>
+  </header>
+  <table>
+    <colgroup>{% for column in columns %}<col style="width: {{ column.width }}">{% endfor %}</colgroup>
+    <thead><tr>{% for column in columns %}<th scope="col">{{ column.label }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for row in rows %}
+        <tr>{% for value in row %}<td>{% if value == "" %}—{% else %}{{ value }}{% endif %}</td>{% endfor %}</tr>
+      {% empty %}
+        <tr><td colspan="{{ columns|length }}" class="empty">لا توجد نتائج مطابقة للفلاتر الحالية.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import type { ButtonHTMLAttributes } from "react";
+import type { ComponentPropsWithRef } from "react";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "header" | "headerGhost";
 type Size = "sm" | "md" | "lg" | "icon";
@@ -19,7 +19,7 @@ const variantClasses: Record<Variant, string> = {
     "bg-white/10 text-white ring-1 ring-white/20 hover:-translate-y-0.5 hover:bg-white/20 focus-visible:outline-white active:translate-y-0",
 };
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ComponentPropsWithRef<"button"> {
   variant?: Variant;
   size?: Size;
   loading?: boolean;

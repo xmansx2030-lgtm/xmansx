@@ -46,6 +46,8 @@ export function InactiveStudentsPage() {
   const [filter, setFilter] = useState<string>(() =>
     searchParams.get("filter") === "missing" ? "missing" : "",
   );
+  const jobParam = Number(searchParams.get("import_job_id"));
+  const importJobId = filter === "missing" && Number.isSafeInteger(jobParam) && jobParam > 0 ? jobParam : undefined;
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -55,13 +57,14 @@ export function InactiveStudentsPage() {
   const [error, setError] = useState<string | null>(null);
 
   const students = useQuery({
-    queryKey: schoolScopedKey(schoolId, "inactive-students", { filter, page, search }),
+    queryKey: schoolScopedKey(schoolId, "inactive-students", { filter, page, search, importJobId }),
     queryFn: ({ signal }) =>
       getInactiveStudents(
         {
           page,
           status: filter && filter !== "missing" ? filter : undefined,
           missing_last_import: filter === "missing",
+          import_job_id: importJobId,
           search,
         },
         signal,
@@ -143,7 +146,7 @@ export function InactiveStudentsPage() {
       <PageHeader
         icon={Archive}
         eyebrow="السجل الأكاديمي"
-        title={filter === "missing" ? "مراجعة سجلات لم تطابق آخر ملف نور" : `${studentsLabel} ${schoolType === "GIRLS" ? "غير النشطات" : "غير النشطين"}`}
+        title={filter === "missing" ? importJobId ? "مراجعة السجلات غير المطابقة لهذه العملية" : "مراجعة سجلات لم تطابق آخر ملف نور" : `${studentsLabel} ${schoolType === "GIRLS" ? "غير النشطات" : "غير النشطين"}`}
         description={filter === "missing"
           ? "المطابقة تعتمد رقم الطالب؛ قد يوجد الاسم نفسه في الملف برقم مختلف. راجع كل سجل قبل تغيير حالته."
           : isManager
@@ -188,7 +191,9 @@ export function InactiveStudentsPage() {
             aria-selected={filter === f.key}
             onClick={() => {
               setFilter(f.key);
-              setSearchParams(f.key ? { filter: f.key } : {});
+              setSearchParams(f.key === "missing" && importJobId
+                ? { filter: f.key, import_job_id: String(importJobId) }
+                : f.key ? { filter: f.key } : {});
               setPage(1);
               setSelected(new Set());
             }}
@@ -198,14 +203,16 @@ export function InactiveStudentsPage() {
                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            {f.label}
+            {f.key === "missing" && importJobId ? "السجلات غير المطابقة لهذه العملية" : f.label}
           </button>
         ))}
       </div>
 
       {filter === "missing" && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-          <p className="font-bold">هذه أرقام سجلات لم تطابق آخر ملف معتمد، وقد تتكرر أسماؤها فيه.</p>
+          <p className="font-bold">{importJobId
+            ? "هذه سجلات لم تطابق ملف العملية المحددة، وقد تتكرر أسماؤها فيه."
+            : "هذه أرقام سجلات لم تطابق آخر ملف معتمد، وقد تتكرر أسماؤها فيه."}</p>
           <p className="mt-1">
             قارن رقم الطالب المقنّع وسجل الحضور قبل أي تصنيف أو حذف؛ وجود الاسم في الملف
             لا يثبت تطابق المعرّف، وقد يحتوي السجل القديم على بيانات يجب الحفاظ عليها.

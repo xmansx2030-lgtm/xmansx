@@ -1,4 +1,5 @@
 import { apiRequest, getCookie } from "@/api/client";
+import type { WarningLevel } from "@/features/warnings/api";
 
 // ---- الأنواع ----
 
@@ -86,6 +87,15 @@ export interface ExcuseDetail extends Omit<ExcuseRow, "date_from" | "date_to" | 
   cancelled_at: string | null;
   cancelled_by_name: string | null;
   cancellation_reason: string;
+}
+
+interface CancelledExcuse extends ExcuseDetail {
+  restored_warning: {
+    level: WarningLevel;
+    threshold: number;
+    current_value: number;
+    target_url: string;
+  } | null;
 }
 
 export interface PreviewDay {
@@ -181,7 +191,7 @@ export const rejectExcuse = (id: number, reason: string) =>
   apiRequest<ExcuseDetail>(`/excuses/${id}/reject/`, { method: "POST", body: { reason } });
 
 export const cancelExcuse = (id: number, reason: string) =>
-  apiRequest<ExcuseDetail>(`/excuses/${id}/cancel/`, { method: "POST", body: { reason } });
+  apiRequest<CancelledExcuse>(`/excuses/${id}/cancel/`, { method: "POST", body: { reason } });
 
 export const removeExcuseAttachment = (excuseId: number, attachmentId: number) =>
   apiRequest<void>(`/excuses/${excuseId}/attachments/${attachmentId}/`, { method: "DELETE" });

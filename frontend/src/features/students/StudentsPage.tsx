@@ -42,6 +42,7 @@ export function StudentsPage() {
   const student = studentLabel(schoolType, true);
   const studentsLabel = studentPluralLabel(schoolType);
   const canImport = me.data?.roles.includes("SCHOOL_MANAGER") ?? false;
+  const canReadInactive = canImport || (me.data?.roles.includes("VICE_PRINCIPAL") ?? false);
   const canRead = me.data?.roles.some((r) => READ_ROLES.includes(r)) ?? true;
 
   const queryClient = useQueryClient();
@@ -136,10 +137,13 @@ export function StudentsPage() {
         description={`الوصول السريع إلى ملف ${student} و${schoolType === "GIRLS" ? "مواظبتها وإجراءاتها" : "مواظبته وإجراءاته"}، مع أدوات استيراد وإدارة آمنة لفريق المدرسة.`}
         tone="operational"
         badge={`${students.data?.count ?? 0} ${studentCountLabel(schoolType)}`}
-        actions={<div className="flex flex-wrap items-center gap-2"><Link to="/students/inactive" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 py-2 text-sm font-bold text-white ring-1 ring-white/15 hover:bg-white/15"><Archive aria-hidden size={17} /> {schoolType === "GIRLS" ? "غير النشطات" : "غير النشطين"}</Link>
-          {canImport && (
-            <><Link to="/students/import"><Button variant="headerGhost"><Upload aria-hidden size={17} /> استيراد</Button></Link><Button variant="header" onClick={() => setManualOpen(true)}><Plus aria-hidden size={17} /> إدخال يدوي</Button></>
-          )}</div>}
+        actions={canReadInactive && <div className="flex flex-wrap items-center gap-2">
+          <Link to="/students/inactive" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 py-2 text-sm font-bold text-white ring-1 ring-white/15 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white"><Archive aria-hidden size={17} /> {schoolType === "GIRLS" ? "غير النشطات" : "غير النشطين"}</Link>
+          {canImport && <>
+            <Link to="/students/import" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 py-2 text-sm font-bold text-white ring-1 ring-white/20 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-white"><Upload aria-hidden size={17} /> استيراد</Link>
+            <Button variant="header" onClick={() => setManualOpen(true)}><Plus aria-hidden size={17} /> إدخال يدوي</Button>
+          </>}
+        </div>}
       />
 
       {notice && <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">{notice}</p>}

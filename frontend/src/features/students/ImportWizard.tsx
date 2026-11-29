@@ -9,7 +9,9 @@ import { Alert } from "@/components/Alert";
 import { Button } from "@/components/Button";
 import { Modal } from "@/components/Modal";
 import { PageHeader } from "@/components/PageHeader";
+import { Pagination } from "@/components/Pagination";
 import { Spinner } from "@/components/Spinner";
+import { ImportCell, ImportFileDetails, ImportHistory, importJobStep, ImportPreviewError, importRowClass, ImportTable, useImportJobSelection } from "@/features/imports/ImportReview";
 import { useMinistryCalendarQuery, useYearsQuery } from "@/features/settings/hooks";
 import { schoolScopedKey } from "@/features/auth/useMe";
 import { useActiveSchoolId, useActiveSchoolType } from "@/features/settings/hooks";
@@ -18,6 +20,7 @@ import {
   commitImportJob,
   correctImportRow,
   getImportJob,
+  getImportHistory,
   getImportPreview,
   getSections,
   MAPPING_LABELS,
@@ -44,10 +47,10 @@ export function ImportWizard() {
   const ministry = useMinistryCalendarQuery();
   const years = useYearsQuery(ministry.data?.profile === "NATIONAL");
   const [targetYearId, setTargetYearId] = useState("");
-  const [job, setJob] = useState<ImportJob | null>(null);
-  const [step, setStep] = useState(0);
+  const { jobId, selectJob } = useImportJobSelection();
+  const [view, setView] = useState<{ id: number; step: 1 | 3 } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [handledAsyncError, setHandledAsyncError] = useState("");
+  const jobKey = schoolScopedKey(schoolId, "import-job", jobId ?? 0);
 
   function fail(e: unknown, fallback: string) {
     setError(e instanceof ApiError || e instanceof Error ? e.message : fallback);
@@ -55,53 +58,41 @@ export function ImportWizard() {
 
   // Polling أثناء المعالجة في الـ Worker
   const jobQuery = useQuery({
-    queryKey: schoolScopedKey(schoolId, "import-job", job?.id ?? 0),
-    queryFn: ({ signal }) => getImportJob(job!.id, signal),
-    enabled:
-      job !== null &&
-      (job.status === "PROCESSING" || job.status === "IMPORTING" || step === 2 || step === 3),
+    queryKey: jobKey,
+    queryFn: ({ signal }) => getImportJob(jobId!, signal),
+    enabled: jobId !== null,
     refetchInterval: activeJobPollingInterval(["PROCESSING", "IMPORTING"]),
     refetchIntervalInBackground: false,
   });
-  const liveJob = jobQuery.data ?? job;
+  const job = jobQuery.data;
+  const step = importJobStep(job?.status, view?.id === job?.id ? view?.step : undefined);
 
   useEffect(() => {
-    if (!jobQuery.data) return;
-    const updated = jobQuery.data;
-    const syncTimer = window.setTimeout(() => {
-      setJob(updated);
-      if (updated.status === "COMPLETED") {
-        setStep(4);
-        setError(null);
-        setHandledAsyncError("");
-        void queryClient.invalidateQueries({
-          queryKey: schoolScopedKey(schoolId, "students"),
-        });
-        void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "grades") });
-        void queryClient.invalidateQueries({
-          queryKey: schoolScopedKey(schoolId, "sections"),
-        });
-        return;
-      }
-      if (!updated.error_code || updated.error_code === handledAsyncError) return;
-      setHandledAsyncError(updated.error_code);
-      setError(updated.error_message || "تعذر اعتماد الاستيراد.");
-      if (updated.status === "READY_FOR_REVIEW") {
-        setStep(2);
-      } else if (updated.status === "FAILED") {
-        setJob(null);
-        setStep(0);
-      }
-    }, 0);
-    return () => window.clearTimeout(syncTimer);
-  }, [handledAsyncError, jobQuery.data, queryClient, schoolId]);
+    if (job?.status !== "COMPLETED") return;
+    for (const resource of ["students", "grades", "sections"]) {
+      void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, resource) });
+    }
+    void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "import-history", "students") });
+  }, [job?.id, job?.status, queryClient, schoolId]);
+
+  function openJob(id: number | null) {
+    selectJob(id);
+    setView(null);
+    setError(null);
+  }
+
+  function updateJob(updated: ImportJob) {
+    queryClient.setQueryData(schoolScopedKey(schoolId, "import-job", updated.id), updated);
+    void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "import-history", "students") });
+    setView(null);
+    setError(null);
+  }
 
   const uploadMutation = useMutation({
     mutationFn: (file: File) => uploadImportFile(file, targetYearId ? Number(targetYearId) : undefined),
     onSuccess: (created) => {
-      setJob(created);
-      setStep(1);
-      setError(null);
+      updateJob(created);
+      openJob(created.id);
     },
     onError: (e) => fail(e, "تعذر رفع الملف."),
   });
@@ -110,9 +101,8 @@ export function ImportWizard() {
     mutationFn: (mapping: Partial<Record<MappingField, number>>) =>
       processImportJob(job!.id, mapping),
     onSuccess: (updated) => {
-      setJob(updated);
-      setStep(2);
-      setError(null);
+      updateJob(updated);
+      void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "import-preview", updated.id) });
     },
     onError: (e) => fail(e, "تعذرت معالجة الملف."),
   });
@@ -120,20 +110,15 @@ export function ImportWizard() {
   const commitMutation = useMutation({
     mutationFn: () => commitImportJob(job!.id),
     onSuccess: (updated) => {
-      setJob(updated);
-      queryClient.setQueryData(
-        schoolScopedKey(schoolId, "import-job", updated.id),
-        updated,
-      );
-      setStep(updated.status === "COMPLETED" ? 4 : 3);
-      setError(null);
+      updateJob(updated);
       if (updated.status === "IMPORTING") {
         void jobQuery.refetch();
       }
     },
     onError: (e) => {
       if (e instanceof ApiError && e.code === "IMPORT_PREVIEW_STALE") {
-        setStep(2); // المعاينة أعيد بناؤها — يعيد المراجعة
+        setView(null);
+        void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "import-preview", jobId) });
         void jobQuery.refetch();
       }
       fail(e, "تعذر اعتماد الاستيراد.");
@@ -171,8 +156,17 @@ export function ImportWizard() {
       </ol>
 
       {error && <Alert tone="danger" title="تعذر إكمال خطوة الاستيراد">{error}</Alert>}
+      {jobId !== null && jobQuery.isPending && <Spinner label="جارٍ فتح عملية الاستيراد" />}
+      {jobId !== null && jobQuery.isError && (
+        <Alert tone="danger" title="تعذر تحميل حالة العملية"
+          actions={<Button variant="secondary" onClick={() => void jobQuery.refetch()}>إعادة التحميل</Button>}>
+          <Button variant="ghost" onClick={() => openJob(null)}>العودة إلى سجل الاستيراد</Button>
+        </Alert>
+      )}
+      {job && <ImportFileDetails job={job} />}
 
-      {step === 0 && <>
+      {step === 0 && (jobId === null || job?.status === "CANCELLED") && <>
+        {job?.status === "CANCELLED" && <Alert title="أُلغيت هذه العملية" />}
         {ministry.data?.profile === "NATIONAL" && <section className="rounded-2xl border border-teal-200 bg-teal-50 p-4">
           <label className="block text-sm font-bold text-teal-950">قيد الطلاب للعام الدراسي
             <select className="mt-2 min-h-11 w-full rounded-xl border border-teal-200 bg-white px-3" value={targetYearId} onChange={(event) => setTargetYearId(event.target.value)} disabled={uploadMutation.isPending}>
@@ -183,37 +177,37 @@ export function ImportWizard() {
           <p className="mt-2 text-xs leading-5 text-teal-800">يُفعّل العام الرسمي تلقائيًا عند حلول موعده واكتمال قيود الطلاب. اختيار العام القادم يحفظ قيد العام الحالي وسجلاته.</p>
         </section>}
         <UploadStep pending={uploadMutation.isPending} onUpload={uploadMutation.mutate} />
+        <ImportHistory schoolId={schoolId} kind="students" load={getImportHistory} onSelect={openJob} />
       </>}
-      {step === 1 && job && (
-        <MappingStep
+      {step === 1 && job && !jobQuery.isError && (
+        <><MappingStep
           job={job}
           pending={processMutation.isPending}
           onConfirm={(mapping) => processMutation.mutate(mapping)}
         />
+        <Button className="w-fit" variant="secondary" disabled={processMutation.isPending} onClick={() => openJob(null)}>اختيار ملف آخر</Button></>
       )}
-      {step === 2 && liveJob && (
-        <PreviewStep
-          job={liveJob}
+      {step === 2 && job && !jobQuery.isError && (
+        <PreviewStep key={`${job.id}:${job.status}`}
+          job={job}
           onJobUpdate={(updated) => {
-            setJob(updated);
-            queryClient.setQueryData(
-              schoolScopedKey(schoolId, "import-job", updated.id),
-              updated,
-            );
+            updateJob(updated);
           }}
-          onNext={() => setStep(3)}
-          onBack={() => setStep(1)}
+          onNext={() => setView({ id: job.id, step: 3 })}
+          onBack={() => { setError(null); setView({ id: job.id, step: 1 }); }}
+          onReplace={() => openJob(null)}
+          onRefresh={() => void jobQuery.refetch()}
         />
       )}
-      {step === 3 && liveJob && (
+      {step === 3 && job && !jobQuery.isError && (
         <ConfirmStep
-          job={liveJob}
-          pending={commitMutation.isPending || liveJob.status === "IMPORTING"}
+          job={job}
+          pending={commitMutation.isPending || job.status === "IMPORTING"}
           onCommit={() => commitMutation.mutate()}
-          onBack={() => setStep(2)}
+          onBack={() => setView(null)}
         />
       )}
-      {step === 4 && liveJob && <ResultStep job={liveJob} />}
+      {step === 4 && job && <ResultStep job={job} onReplace={() => openJob(null)} />}
     </div>
   );
 }
@@ -301,7 +295,8 @@ function MappingStep({
   const student = studentLabel(schoolType, true);
   const [mapping, setMapping] = useState<Partial<Record<MappingField, number | "">>>(() => {
     const initial: Partial<Record<MappingField, number | "">> = {};
-    const suggested = job.suggested_mapping ?? {};
+    const suggested = Object.keys(job.column_mapping ?? {}).length
+      ? job.column_mapping : job.suggested_mapping ?? {};
     (Object.keys(MAPPING_LABELS) as MappingField[]).forEach((field) => {
       const value = suggested[field];
       initial[field] = value === null || value === undefined ? "" : value;
@@ -356,7 +351,7 @@ function MappingStep({
                   [field]: e.target.value === "" ? "" : Number(e.target.value),
                 }))
               }
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              className="min-w-0 max-w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
             >
               <option value="">— غير مرتبط —</option>
               {job.headers.map((header, index) => (
@@ -390,11 +385,15 @@ function PreviewStep({
   onJobUpdate,
   onNext,
   onBack,
+  onReplace,
+  onRefresh,
 }: {
   job: ImportJob;
   onJobUpdate: (job: ImportJob) => void;
   onNext: () => void;
   onBack: () => void;
+  onReplace: () => void;
+  onRefresh: () => void;
 }) {
   const schoolId = useActiveSchoolId();
   const schoolType = useActiveSchoolType();
@@ -413,7 +412,6 @@ function PreviewStep({
     queryKey: schoolScopedKey(schoolId, "import-preview", job.id, category, page),
     queryFn: () => getImportPreview(job.id, category, page),
     enabled: job.status === "READY_FOR_REVIEW",
-    placeholderData: (previous) => previous,
   });
   const sectionsQuery = useQuery({
     queryKey: schoolScopedKey(schoolId, "sections", "import-review"),
@@ -426,17 +424,16 @@ function PreviewStep({
     onSuccess: async (updated) => {
       onJobUpdate(updated);
       setEditingRow(null);
+      setPage(1);
       if (category === "ERROR" && (updated.summary.errors ?? 0) === 0) {
         setCategory(
           (updated.summary.duplicates ?? 0) > 0 ? "DUPLICATE_IN_FILE" : "",
         );
-        setPage(1);
       } else if (
         category === "DUPLICATE_IN_FILE" &&
         (updated.summary.duplicates ?? 0) === 0
       ) {
         setCategory((updated.summary.errors ?? 0) > 0 ? "ERROR" : "");
-        setPage(1);
       }
       await queryClient.invalidateQueries({
         queryKey: schoolScopedKey(schoolId, "import-preview", job.id),
@@ -453,11 +450,12 @@ function PreviewStep({
   }
   if (job.status === "FAILED") {
     return (
-      <section className="rounded-xl border border-red-200 bg-red-50 p-6 text-center shadow-sm">
-        <p className="font-medium text-red-700" role="alert">
-          فشل تحليل الملف. تأكد أنه ملف نور سليم ثم أعد المحاولة.
-        </p>
-      </section>
+      <Alert tone="danger" title="تعذرت معالجة الملف" actions={
+        <>
+          <Button variant="secondary" onClick={onBack}>مراجعة مطابقة الأعمدة</Button>
+          <Button onClick={onReplace}>رفع ملف مصحح</Button>
+        </>
+      }>{job.error_message || "راجع صيغة ملف نور والأعمدة المطلوبة، أو ارفع نسخة مصححة."}</Alert>
     );
   }
 
@@ -474,13 +472,13 @@ function PreviewStep({
     AUTO_RESOLVED_DUPLICATE: summary.auto_resolved_duplicates ?? 0,
   };
   const hasBlockingIssues = (summary.errors ?? 0) + (summary.duplicates ?? 0) > 0;
-  const totalPages = rowsQuery.data
-    ? Math.max(1, Math.ceil(rowsQuery.data.count / 25))
-    : 1;
+  const overCapacity = summary.student_capacity?.over_limit ?? false;
+  const canContinue = job.status === "READY_FOR_REVIEW" && job.total_rows > 0 &&
+    !hasBlockingIssues && !overCapacity && rowsQuery.isSuccess && !rowsQuery.isFetching;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h3 className="mb-3 font-bold">المعاينة والتحقق</h3>
+    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+      <h2 className="mb-3 font-bold">المعاينة والتحقق</h2>
       <p className="mb-4 text-sm leading-6 text-slate-600" data-testid="import-update-explanation">
         يُطابق النظام رقم الطالب أولًا. الموجود يُحدَّث عند تغيّر الاسم أو بيانات ولي الأمر أو الرقم الأكاديمي،
         ويُحفظ انتقال الصف أو الفصل في سجله. الخانات الاختيارية الفارغة لا تمحو البيانات الحالية،
@@ -495,10 +493,19 @@ function PreviewStep({
       )}
 
       {summary.student_capacity?.over_limit && (
-        <p className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-800">
-          يتجاوز الاستيراد حد الباقة: {summary.student_capacity.projected} / {summary.student_capacity.limit} {studentCountLabel(schoolType)}.
-          يمكنك مراجعة المعاينة، لكن الاعتماد يتطلب ترقية الباقة.
-        </p>
+        <Alert tone="danger" className="mb-3" title="يتجاوز الاستيراد حد الباقة" actions={
+          <Button variant="secondary" onClick={onRefresh}>إعادة التحقق من حد الباقة</Button>
+        }>
+          سيصل العدد إلى {summary.student_capacity.projected} / {summary.student_capacity.limit} {studentCountLabel(schoolType)}.
+          بعد ترقية الباقة، يمكنك المتابعة من هذه العملية.
+        </Alert>
+      )}
+      {job.status === "READY_FOR_REVIEW" && job.error_message && job.error_code !== "STUDENT_LIMIT_EXCEEDED" && (
+        <Alert tone="warning" className="mb-3" title="تحتاج المعاينة إلى مراجعة">{job.error_message}</Alert>
+      )}
+      {job.total_rows === 0 && (
+        <Alert tone="warning" className="mb-3" title="لا توجد صفوف بيانات في الملف"
+          actions={<Button variant="secondary" onClick={onReplace}>رفع ملف مصحح</Button>} />
       )}
 
       {hasBlockingIssues ? (
@@ -506,17 +513,17 @@ function PreviewStep({
           <div className="flex items-start gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700"><CircleAlert aria-hidden size={20} /></span>
             <div>
-              <p className="font-black text-amber-950">لن يتم تخطي أي طالب</p>
+              <p className="font-black text-amber-950">تحتاج بعض الصفوف إلى تصحيح</p>
               <p className="mt-1 text-sm leading-6 text-amber-900">
-                عالج {summary.errors ?? 0} من الأخطاء و{summary.duplicates ?? 0} من التكرارات المتعارضة. سيبقى الاعتماد مقفلاً والملف محفوظًا حتى تصبح الحالات المعلّقة صفرًا.
+                اختر «تصحيح الصف» بجانب الحالة لتعديلها من المعاينة. يتاح الاعتماد بعد تصحيح {summary.errors ?? 0} من الأخطاء و{summary.duplicates ?? 0} من التكرارات المتعارضة.
               </p>
             </div>
           </div>
         </div>
-      ) : (
+      ) : canContinue && (
         <div className="mb-5 flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900" role="status">
           <ShieldCheck aria-hidden size={22} className="shrink-0" />
-          <p className="text-sm font-bold">اكتملت المراجعة: كل الطلاب محفوظون وجاهزون للانتقال إلى التأكيد.</p>
+          <p className="text-sm font-bold">اكتملت المراجعة. تُحفظ التغييرات في سجلات الطلاب بعد الاعتماد.</p>
         </div>
       )}
 
@@ -527,7 +534,7 @@ function PreviewStep({
       )}
 
       <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="فئات المعاينة">
-        {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
+        {Object.entries(CATEGORY_LABELS).filter(([key]) => !key || (counts[key] ?? 0) > 0 || category === key).map(([key, label]) => (
           <button
             key={key}
             role="tab"
@@ -547,25 +554,19 @@ function PreviewStep({
         ))}
       </div>
 
-      {rowsQuery.isPending && <Spinner />}
-      {rowsQuery.data && (
-        <div className="mb-4 overflow-x-auto">
-            <table className="w-full min-w-140 text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="p-2 text-start">الصف بالملف</th>
-                <th className="p-2 text-start">الاسم</th>
-                <th className="p-2 text-start">رقم الطالب</th>
-                <th className="p-2 text-start">الصف/الفصل</th>
-                <th className="p-2 text-start">الحالة</th>
-                <th className="p-2 text-start">المعالجة</th>
-              </tr>
-            </thead>
-            <tbody>
+      {rowsQuery.isPending && <Spinner label="جارٍ تحميل صفوف المعاينة" />}
+      {rowsQuery.isError && <ImportPreviewError retry={() => void rowsQuery.refetch()} />}
+      {rowsQuery.isSuccess && rowsQuery.data.results.length === 0 && <p className="mb-4 text-sm text-slate-600">لا توجد صفوف في هذه الفئة.</p>}
+      {rowsQuery.isSuccess && rowsQuery.data.results.length > 0 && (
+        <div className="mb-4">
+          <ImportTable headings={["الصف في الملف", "الاسم", "رقم الطالب", "الصف والفصل", "الحالة", "المعالجة"]}>
               {rowsQuery.data.results.map((row) => (
-                <tr key={row.row_number} className="border-b border-slate-100">
-                  <td className="p-2">{row.row_number}</td>
-                  <td className="p-2">
+                <tr key={row.row_number} role="row" className={importRowClass}>
+                  <ImportCell label="الصف في الملف">
+                    {row.data.source_sheet && <span className="block text-xs text-slate-600">{row.data.source_sheet}</span>}
+                    {row.data.source_row ?? row.row_number}
+                  </ImportCell>
+                  <ImportCell label="الاسم">
                     {row.data.full_name || "—"}
                     {row.data.changes?.full_name && (
                       <span className="block text-xs text-amber-700">
@@ -581,17 +582,17 @@ function PreviewStep({
                         ].filter(Boolean).join("، ")}
                       </span>
                     )}
-                  </td>
-                  <td className="p-2" dir="ltr">
-                    {row.data.national_id_masked || "—"}
-                  </td>
-                  <td className="p-2">
+                  </ImportCell>
+                  <ImportCell label="رقم الطالب">
+                    <bdi dir="ltr">{row.data.national_id_masked || "—"}</bdi>
+                  </ImportCell>
+                  <ImportCell label="الصف والفصل">
                     {row.data.grade_name} / {row.data.section_name}{row.data.department ? ` / ${row.data.department}` : ""}
                     {row.data.previous_section && (
                       <span className="block text-xs text-amber-700">من: {row.data.previous_section}</span>
                     )}
-                  </td>
-                  <td className="p-2">
+                  </ImportCell>
+                  <ImportCell label="الحالة">
                     {row.error_message ? (
                       <span className="text-red-700">
                         ❌ {row.error_message}
@@ -604,8 +605,8 @@ function PreviewStep({
                     ) : (
                       (CATEGORY_LABELS[row.status] ?? row.status)
                     )}
-                  </td>
-                  <td className="p-2">
+                  </ImportCell>
+                  <ImportCell label="المعالجة">
                     {(row.status === "ERROR" || row.status === "DUPLICATE_IN_FILE") ? (
                       <Button
                         variant="secondary"
@@ -614,49 +615,30 @@ function PreviewStep({
                           correctionMutation.reset();
                           setEditingRow(row);
                         }}
-                        aria-label={`معالجة الصف ${row.row_number}`}
+                        aria-label={`تصحيح الصف ${row.data.source_row ?? row.row_number}${row.data.source_sheet ? ` في ${row.data.source_sheet}` : ""}`}
                       >
-                        <Pencil aria-hidden size={15} /> معالجة
+                        <Pencil aria-hidden size={15} /> تصحيح الصف
                       </Button>
                     ) : row.status === "AUTO_RESOLVED_DUPLICATE" ? (
                       <span className="inline-flex items-center gap-1 text-xs font-bold text-blue-700"><Check aria-hidden size={14} /> عولج تلقائيًا</span>
                     ) : (
                       <span className="text-slate-400">—</span>
                     )}
-                  </td>
+                  </ImportCell>
                 </tr>
               ))}
-            </tbody>
-          </table>
-          {totalPages > 1 && (
-            <div className="mt-2 flex gap-2">
-              <Button
-                variant="secondary"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                السابق
-              </Button>
-              <span className="self-center text-sm text-slate-500">
-                {page} / {totalPages}
-              </span>
-              <Button
-                variant="secondary"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                التالي
-              </Button>
-            </div>
-          )}
+          </ImportTable>
         </div>
       )}
 
-      <div className="flex gap-2">
+      {rowsQuery.isSuccess && <Pagination className="mb-4" page={page} onChange={setPage}
+        totalPages={Math.ceil(rowsQuery.data.count / 25)}
+        hasNext={!!rowsQuery.data.next} hasPrevious={!!rowsQuery.data.previous} />}
+      <div className="flex flex-wrap gap-2">
         <Button variant="secondary" onClick={onBack}>
           تعديل المطابقة
         </Button>
-        <Button onClick={onNext} disabled={job.status !== "READY_FOR_REVIEW" || hasBlockingIssues}>
+        <Button onClick={onNext} disabled={!canContinue}>
           {hasBlockingIssues ? "عالج الحالات أولًا" : "متابعة إلى التأكيد"}
         </Button>
       </div>
@@ -673,6 +655,7 @@ function PreviewStep({
             if (!correctionMutation.isPending) setEditingRow(null);
           }}
           onSubmit={(correction) => correctionMutation.mutate(correction)}
+          onReplace={onReplace}
         />
       )}
     </section>
@@ -688,6 +671,7 @@ function ImportRowCorrectionModal({
   error,
   onClose,
   onSubmit,
+  onReplace,
 }: {
   row: PreviewRow;
   sections: SectionItem[];
@@ -697,16 +681,21 @@ function ImportRowCorrectionModal({
   error: unknown;
   onClose: () => void;
   onSubmit: (correction: ImportRowCorrection) => void;
+  onReplace: () => void;
 }) {
-  const identityCodes = ["INVALID_NATIONAL_ID", "MISSING_NATIONAL_ID", "MISSING_IDENTITY"];
-  const identityRequired = row.error_codes.some((code) => identityCodes.includes(code));
-  const needsIdentity = identityRequired || row.status === "DUPLICATE_IN_FILE" || row.error_codes.includes("IDENTITY_CONFLICT");
+  const requiresDocument = row.error_codes.some((code) =>
+    ["INVALID_NATIONAL_ID", "MISSING_NATIONAL_ID", "MERGED_IDENTIFIER", "POSSIBLE_DUPLICATE"].includes(code));
+  const needsStudentNumber = row.error_codes.includes("MISSING_IDENTITY") ||
+    row.error_codes.includes("IDENTITY_CONFLICT") || row.status === "DUPLICATE_IN_FILE";
+  const needsIdentity = requiresDocument || needsStudentNumber;
   const needsName = row.error_codes.includes("MISSING_NAME");
   const needsSection = row.error_codes.some((code) => code === "MISSING_GRADE" || code === "MISSING_SECTION");
+  const needsDepartment = !needsSection && row.error_codes.includes("INVALID_DEPARTMENT");
   const [nationalId, setNationalId] = useState("");
   const [studentNumber, setStudentNumber] = useState(row.data.student_number ?? "");
   const [fullName, setFullName] = useState(row.data.full_name ?? "");
   const [sectionId, setSectionId] = useState("");
+  const [department, setDepartment] = useState(row.data.department ?? "");
   const gradeSections = sections.filter((section) =>
     !row.data.grade_name || section.grade.name === row.data.grade_name,
   );
@@ -714,11 +703,15 @@ function ImportRowCorrectionModal({
   const fileSections = sectionCandidates.filter((candidate) =>
     !row.data.grade_name || candidate.grade_name === row.data.grade_name,
   );
-  const canSubmit =
-    (!identityRequired || nationalId.trim().length > 0) &&
+  const hasCorrectionField = needsIdentity || needsName || needsSection || needsDepartment;
+  const studentNumberChanged = studentNumber.trim() !== (row.data.student_number ?? "");
+  const canSubmit = hasCorrectionField &&
+    (!requiresDocument || nationalId.trim().length > 0) &&
     (!needsName || fullName.trim().length >= 2) &&
     (!needsSection || sectionId !== "") &&
-    (!needsIdentity || identityRequired || nationalId.trim().length > 0 || studentNumber.trim() !== (row.data.student_number ?? ""));
+    (!needsDepartment || (department.trim().length <= 100 && department !== (row.data.department ?? ""))) &&
+    (!needsIdentity || nationalId.trim().length > 0 || (!requiresDocument && studentNumberChanged));
+  const sourceRow = row.data.source_row ?? row.row_number;
   const errorMessage = error instanceof Error
     ? error.message
     : error
@@ -727,14 +720,23 @@ function ImportRowCorrectionModal({
 
   return (
     <Modal
-      title={`معالجة الصف ${row.row_number}`}
-      description={`صحّح بيانات ${row.data.full_name || "الطالب"}. ستعيد المنصة فحص الملف كاملًا فور الحفظ.`}
+      title={`تصحيح الصف ${sourceRow}`}
+      description={row.data.source_sheet ? `الورقة ${row.data.source_sheet} · ${row.data.full_name || "الطالب"}` : row.data.full_name}
       onClose={onClose}
     >
       <div className="space-y-4">
+        {row.error_message && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{row.error_message}</p>}
+        {!hasCorrectionField && (
+          <p className="text-sm text-slate-700">صحّح البيانات في الصف المحدد من Excel، ثم ارفع الملف المصحح لإعادة الفحص.</p>
+        )}
+        {row.error_codes.includes("POSSIBLE_DUPLICATE") && (
+          <p className="text-sm leading-6 text-slate-700">
+            قارن رقم الطالب مع السجل في قائمة الطلاب. أدخل رقم الطالب الصحيح بعد التحقق من صاحب الصف.
+          </p>
+        )}
         {needsIdentity && (
           <label className="block text-sm font-bold text-slate-700">
-            رقم الطالب الصحيح {identityRequired ? "*" : "(إن احتجت تغييره)"}
+            رقم الطالب الصحيح {requiresDocument ? "*" : "(إن وجد)"}
             <input
               aria-label="رقم الطالب الصحيح"
               value={nationalId}
@@ -747,7 +749,7 @@ function ImportRowCorrectionModal({
             <span className="mt-1.5 block text-xs font-normal leading-5 text-slate-500">لا تخمّن المنصة الرقم من الاسم؛ يُطابق الرقم نفسه بعد إزالة فواصل العرض.</span>
           </label>
         )}
-        {(row.status === "DUPLICATE_IN_FILE" || row.error_codes.includes("IDENTITY_CONFLICT")) && (
+        {needsStudentNumber && (
           <label className="block text-sm font-bold text-slate-700">
             الرقم الأكاديمي (إن وجد)
             <input
@@ -772,9 +774,17 @@ function ImportRowCorrectionModal({
             />
           </label>
         )}
+        {needsDepartment && (
+          <label className="block text-sm font-bold text-slate-700">
+            اسم القسم الصحيح
+            <input value={department} onChange={(event) => setDepartment(event.target.value)} maxLength={100}
+              className="mt-2 h-11 w-full rounded-xl border border-slate-300 px-3" />
+            <span className="mt-1.5 block text-xs font-normal text-slate-500">حتى 100 حرف. اتركه فارغًا إذا كان الصف دون قسم.</span>
+          </label>
+        )}
         {needsSection && (
           <label className="block text-sm font-bold text-slate-700">
-            الفصل الصحيح *
+            {row.error_codes.includes("MISSING_GRADE") ? "الصف والفصل الصحيحان *" : "الفصل الصحيح *"}
             <select
               aria-label="الفصل الصحيح"
               value={sectionId}
@@ -805,17 +815,18 @@ function ImportRowCorrectionModal({
             {errorMessage}
           </Alert>
         )}
-        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+        <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
           <Button variant="secondary" onClick={onClose} disabled={pending}>إلغاء</Button>
-          <Button
+          {hasCorrectionField ? <Button
             disabled={!canSubmit || pending}
             loading={pending}
             loadingLabel="جارٍ إعادة الفحص..."
             onClick={() => {
               const correction: ImportRowCorrection = {};
               if (nationalId.trim()) correction.national_id = nationalId;
-              if (studentNumber.trim() !== (row.data.student_number ?? "")) correction.student_number = studentNumber;
+              if (studentNumberChanged) correction.student_number = studentNumber;
               if (needsName) correction.full_name = fullName;
+              if (needsDepartment) correction.department = department;
               if (needsSection && sectionId.startsWith("existing:")) {
                 correction.section_id = Number(sectionId.slice("existing:".length));
               }
@@ -823,6 +834,7 @@ function ImportRowCorrectionModal({
                 const candidate = fileSections[Number(sectionId.slice("file:".length))];
                 if (candidate) {
                   correction.section_code = candidate.section_code;
+                  correction.grade_code = candidate.grade_code;
                   correction.department = candidate.department;
                 }
               }
@@ -830,7 +842,7 @@ function ImportRowCorrectionModal({
             }}
           >
             حفظ وإعادة الفحص
-          </Button>
+          </Button> : <Button onClick={onReplace}>رفع ملف مصحح</Button>}
         </div>
       </div>
     </Modal>
@@ -882,11 +894,11 @@ function ConfirmStep({
           </li>
         )}
       </ul>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button variant="secondary" onClick={onBack} disabled={pending}>
           رجوع
         </Button>
-        <Button onClick={onCommit} disabled={pending}>
+        <Button onClick={onCommit} disabled={pending || job.status !== "READY_FOR_REVIEW" || !job.total_rows || !!job.invalid_rows || !!job.duplicate_rows || !!summary.student_capacity?.over_limit}>
           {pending ? "جارٍ الاستيراد..." : "اعتماد الاستيراد"}
         </Button>
       </div>
@@ -894,7 +906,7 @@ function ConfirmStep({
   );
 }
 
-function ResultStep({ job }: { job: ImportJob }) {
+function ResultStep({ job, onReplace }: { job: ImportJob; onReplace: () => void }) {
   const summary = job.summary;
   const schoolType = useActiveSchoolType();
   const studentsLabel = studentPluralLabel(schoolType);
@@ -907,6 +919,7 @@ function ResultStep({ job }: { job: ImportJob }) {
         <li>{schoolType === "GIRLS" ? "طالبات محدثات" : "طلاب محدثون"}: {summary.updated ?? 0}</li>
         <li>تغييرات فصول: {summary.enrollment_changes ?? 0}</li>
         <li>بدون تغيير: {summary.unchanged ?? 0}</li>
+        {!!summary.auto_resolved_duplicates && <li>صفوف متطابقة لم تُكرر: {summary.auto_resolved_duplicates}</li>}
       </ul>
       {missingCount > 0 && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
@@ -915,14 +928,15 @@ function ResultStep({ job }: { job: ImportJob }) {
             قد يوجد الاسم نفسه في الملف بمعرّف مختلف. قارن الأرقام المقنّعة وسجل الطالب
             قبل تغيير حالته؛ لا يعني عدم تطابق الرقم أنه غادر المدرسة.
           </p>
-          <Link to="/students/inactive?filter=missing" className="mt-3 inline-block">
+          <Link to={`/students/inactive?filter=missing&import_job_id=${job.id}`} className="mt-3 inline-block">
             <Button variant="secondary">مراجعة السجلات غير المطابقة</Button>
           </Link>
         </div>
       )}
-      <Link to="/students">
-        <Button>عرض جميع {studentsLabel}</Button>
-      </Link>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link to="/students"><Button>عرض جميع {studentsLabel}</Button></Link>
+        <Button variant="secondary" onClick={onReplace}>استيراد ملف آخر</Button>
+      </div>
     </section>
   );
 }

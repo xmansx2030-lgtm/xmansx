@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from memberships.api_base import SchoolScopedAPIView
 from memberships.models import SchoolRole
 from school_dashboard import cache as dashboard_cache
-from school_dashboard import excel_exports
+from school_dashboard import excel_exports, pdf_exports
 from school_dashboard.ranges import (
     academic_context,
     compare,
@@ -47,6 +47,12 @@ class _DashboardView(SchoolScopedAPIView):
             "roles": sorted(request.school_roles or []),
         }
 
+    def today_operations(self, request):
+        return attendance_selectors.today_operations(
+            school=request.school,
+            include_daily_preparation=SchoolRole.SCHOOL_MANAGER in (request.school_roles or []),
+        )
+
 
 class DashboardOverviewView(_DashboardView):
     """الاستجابة الرئيسية للصفحة الأولى — مختصرة وسريعة (بند 66).
@@ -74,7 +80,7 @@ class DashboardOverviewView(_DashboardView):
                     "previous_range": previous.as_dict(),
                     "scope": scope,
                 },
-                "today_operations": attendance_selectors.today_operations(school=school),
+                "today_operations": self.today_operations(request),
                 "attendance": current_kpis,
                 "comparison": _comparison(current_kpis, previous_kpis),
                 "warnings": followup_selectors.warning_metrics(
@@ -135,7 +141,7 @@ class DashboardTodayView(_DashboardView):
             dashboard_cache.cached(
                 key=key,
                 ttl=dashboard_cache.TTL_TODAY,
-                builder=lambda: attendance_selectors.today_operations(school=school),
+                builder=lambda: self.today_operations(request),
             )
         )
 
@@ -201,90 +207,60 @@ class DashboardAttentionView(_DashboardView):
 
     @extend_schema(responses=None)
     def get(self, request):
-        return Response(attention_selectors.attention_queue(school=request.school))
+        return Response(attention_selectors.attention_queue(
+            school=request.school,
+            membership=request.membership,
+            roles=request.school_roles,
+        ))
 
 
-class AttendanceReportView(_DashboardView):
+class _ReportView(_DashboardView):
+    export_format = None
+    report_type = ""
+
     @extend_schema(responses=None)
     def get(self, request):
         date_range, scope = self.context(request)
-        return Response(
-            {
-                "context": {"range": date_range.as_dict(), "scope": scope},
-                **report_selectors.absence_report(
-                    school=request.school,
-                    date_range=date_range,
-                    scope=scope,
-                    params=request.query_params,
-                ),
-            }
-        )
-
-
-class AttendanceReportExcelView(_DashboardView):
-    @extend_schema(responses=None)
-    def get(self, request):
-        date_range, scope = self.context(request)
-        params = request.query_params.copy()
-        params["_export_all"] = "1"
+        params = request.query_params
+        if self.export_format:
+            params = params.copy()
+            params["_export_all"] = "1"
         payload = {
             "context": {"range": date_range.as_dict(), "scope": scope},
-            **report_selectors.absence_report(
-                school=request.school,
-                date_range=date_range,
-                scope=scope,
-                params=params,
-            ),
+            **self.report(request, date_range, scope, params),
         }
-        content = excel_exports.build_report_workbook(
-            report_type="absence",
-            school=request.school,
-            payload=payload,
-        )
-        return excel_exports.workbook_response(report_type="absence", content=content)
+        if self.export_format == "pdf":
+            return pdf_exports.report_pdf_response(
+                report_type=self.report_type, school=request.school, payload=payload,
+            )
+        if self.export_format == "xlsx":
+            content = excel_exports.build_report_workbook(
+                report_type=self.report_type, school=request.school, payload=payload,
+            )
+            return excel_exports.workbook_response(report_type=self.report_type, content=content)
+        return Response(payload)
 
 
-class LatenessReportView(_DashboardView):
-    @extend_schema(responses=None)
-    def get(self, request):
-        date_range, scope = self.context(request)
-        return Response(
-            {
-                "context": {"range": date_range.as_dict(), "scope": scope},
-                **report_selectors.lateness_report(
-                    school=request.school,
-                    date_range=date_range,
-                    scope=scope,
-                    params=request.query_params,
-                ),
-            }
+class AttendanceReportView(_ReportView):
+    report_type = "absence"
+
+    def report(self, request, date_range, scope, params):
+        return report_selectors.absence_report(
+            school=request.school, date_range=date_range, scope=scope, params=params,
         )
 
 
-class LatenessReportExcelView(_DashboardView):
-    @extend_schema(responses=None)
-    def get(self, request):
-        date_range, scope = self.context(request)
-        params = request.query_params.copy()
-        params["_export_all"] = "1"
-        payload = {
-            "context": {"range": date_range.as_dict(), "scope": scope},
-            **report_selectors.lateness_report(
-                school=request.school,
-                date_range=date_range,
-                scope=scope,
-                params=params,
-            ),
-        }
-        content = excel_exports.build_report_workbook(
-            report_type="lateness",
-            school=request.school,
-            payload=payload,
+class LatenessReportView(_ReportView):
+    report_type = "lateness"
+
+    def report(self, request, date_range, scope, params):
+        return report_selectors.lateness_report(
+            school=request.school, date_range=date_range, scope=scope, params=params,
         )
-        return excel_exports.workbook_response(report_type="lateness", content=content)
 
 
-class _ReferralsReportView(_DashboardView):
+class ReferralsReportView(_ReportView):
+    report_type = "referrals"
     read_roles = (*DASHBOARD_ROLES, SchoolRole.COUNSELOR)
 
     def context(self, request):
@@ -293,44 +269,11 @@ class _ReferralsReportView(_DashboardView):
             scope = {**scope, "counselor_membership_id": request.membership.id}
         return date_range, scope
 
-
-class ReferralsReportView(_ReferralsReportView):
-    @extend_schema(responses=None)
-    def get(self, request):
-        date_range, scope = self.context(request)
-        return Response(
-            {
-                "context": {"range": date_range.as_dict(), "scope": scope},
-                **report_selectors.referrals_report(
-                    school=request.school,
-                    membership=request.membership,
-                    roles=request.school_roles,
-                    date_range=date_range,
-                    params=request.query_params,
-                ),
-            }
-        )
-
-
-class ReferralsReportExcelView(_ReferralsReportView):
-    @extend_schema(responses=None)
-    def get(self, request):
-        date_range, scope = self.context(request)
-        params = request.query_params.copy()
-        params["_export_all"] = "1"
-        payload = {
-            "context": {"range": date_range.as_dict(), "scope": scope},
-            **report_selectors.referrals_report(
-                school=request.school,
-                membership=request.membership,
-                roles=request.school_roles,
-                date_range=date_range,
-                params=params,
-            ),
-        }
-        content = excel_exports.build_report_workbook(
-            report_type="referrals",
+    def report(self, request, date_range, scope, params):
+        return report_selectors.referrals_report(
             school=request.school,
-            payload=payload,
+            membership=request.membership,
+            roles=request.school_roles,
+            date_range=date_range,
+            params=params,
         )
-        return excel_exports.workbook_response(report_type="referrals", content=content)

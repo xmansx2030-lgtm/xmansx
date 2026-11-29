@@ -10,7 +10,9 @@ from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
 from common.tenant_rls import tenant_context
+from parents.access import lock_parent_school
 from parents.contact_security import recipient_blocked
+from parents.routing import absence_sms_mobiles
 from school_sms.models import AbsenceSmsNotice, AbsenceSmsStatus, SchoolSmsIntegration
 from school_sms.providers import SmsProviderError, send_sms
 from school_sms.security import decrypt_secret, recipient_hash
@@ -50,9 +52,12 @@ def send_absence_notice(notice_id: int) -> str:
         return "skipped"
 
     with tenant_context(school_id=school_id), transaction.atomic():
+        lock_parent_school(school_id)
         notice = (
-            AbsenceSmsNotice.objects.select_for_update().select_related("school", "student")
-            .filter(id=notice_id, school_id=school_id).first()
+            AbsenceSmsNotice.objects.select_for_update(of=("self", "student"))
+            .select_related("school", "student")
+            .filter(id=notice_id, school_id=school_id)
+            .first()
         )
         if notice is None or notice.status != AbsenceSmsStatus.QUEUED:
             return "skipped"
@@ -63,15 +68,18 @@ def send_absence_notice(notice_id: int) -> str:
             eligible_absences(school=notice.school, attendance_date=notice.attendance_date)
             .filter(student_id=notice.student_id).first()
         )
+        mobile = absence_sms_mobiles(school_id=school_id, students=[notice.student])[
+            notice.student_id
+        ]
         if (
             integration is None or summary is None
             or summary.absence_status != notice.absence_status
             or integration.provider != notice.provider
-            or recipient_issue(summary.student.guardian_mobile)
-            or recipient_hash(summary.student.guardian_mobile) != notice.recipient_hash
+            or recipient_issue(mobile)
+            or recipient_hash(mobile) != notice.recipient_hash
             or recipient_blocked(
                 school=notice.school, student_id=notice.student_id,
-                mobile=summary.student.guardian_mobile,
+                mobile=mobile,
             )
             or not notice.school.is_operational
         ):
@@ -87,7 +95,6 @@ def send_absence_notice(notice_id: int) -> str:
             notice.save(update_fields=["status", "failure_code", "updated_at"])
             return "failed"
         message = render_absence_message(school=notice.school, summary=summary)
-        mobile = summary.student.guardian_mobile
         provider = integration.provider
         username = integration.username
         sender = integration.sender_name

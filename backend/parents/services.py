@@ -9,6 +9,7 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.db.models import F
 from django.utils import timezone
 
 from accounts.models import User
@@ -18,7 +19,9 @@ from common.security.identifiers import national_id_lookup_hash
 from common.tenant_rls import can_restore_tenant_context, tenant_context
 from parents.access import lock_parent_school
 from parents.contact_security import normalized_contact
+from parents.custody import advance_custody, propose_custody
 from parents.models import (
+    CustodyReview,
     GuardianActivation,
     GuardianRegistrationRequest,
     GuardianStudentRelation,
@@ -32,6 +35,14 @@ from students.models import Student
 from subscriptions.access import FULL, get_school_access_mode
 
 GENERIC_RECEIPT = "تم استلام طلبك، وستقوم المدرسة بمراجعته."
+ACCESS_FIELDS = (
+    "is_custodian",
+    "can_view",
+    "can_submit",
+    "receive_notifications",
+    "authority_reference",
+)
+PERMISSION_FIELDS = (*ACCESS_FIELDS, "receive_absence_sms", "pickup_allowed", "pickup_id_last4")
 
 
 @contextmanager
@@ -144,6 +155,10 @@ def registration_payload(item):
         "mobile_masked": item.mobile_masked,
         "relationship_type": item.relationship_type,
         "status": item.status,
+        "needs_reapproval": bool(
+            item.status == RegistrationStatus.APPROVED and item.student_id
+            and item.custody_revision != item.student.custody_revision
+        ),
         "student_id": item.student_id,
         "created_at": item.created_at.isoformat(),
         "reviewed_at": item.reviewed_at.isoformat() if item.reviewed_at else None,
@@ -223,7 +238,7 @@ def _require_staff(school, membership):
         raise ApiError("PERMISSION_DENIED", "ليست لديك صلاحية لتنفيذ الإجراء.", status_code=403)
 
 
-def decide_registration(*, school, membership, request_id, data, request=None):
+def decide_registration(*, school, membership, request_id, data, request=None, custody_confirmed=False):
     _require_staff(school, membership)
     raw_token = None
     with transaction.atomic():
@@ -251,7 +266,11 @@ def decide_registration(*, school, membership, request_id, data, request=None):
         )
         if item is None:
             raise ApiError("NOT_FOUND", "المورد المطلوب غير موجود.", status_code=404)
-        if item.status not in {RegistrationStatus.PENDING, RegistrationStatus.NEEDS_INFO}:
+        needs_reapproval = (
+            item.status == RegistrationStatus.APPROVED and student is not None
+            and item.student_id == student.id and item.custody_revision != student.custody_revision
+        )
+        if item.status not in {RegistrationStatus.PENDING, RegistrationStatus.NEEDS_INFO} and not needs_reapproval:
             raise ApiError(
                 "REQUEST_ALREADY_REVIEWED", "سبق إصدار قرار لهذا الطلب.", status_code=409
             )
@@ -265,6 +284,31 @@ def decide_registration(*, school, membership, request_id, data, request=None):
             mobile = decrypt_value(item.mobile_encrypted)
             if data["contact_bound"] and mobile != normalized_contact(student.guardian_mobile):
                 raise ApiError("CONTACT_MISMATCH", "تحقق مستقلاً من الصفة عند اختلاف رقم نور.")
+            policy = data.get("access_policy", {})
+            if policy and "SCHOOL_MANAGER" not in membership.role_codes():
+                raise ApiError(
+                    "PERMISSION_DENIED",
+                    "اعتماد الحضانة والصلاحيات متاح لإدارة المدرسة.",
+                    status_code=403,
+                )
+            if "SCHOOL_MANAGER" not in membership.role_codes():
+                previous_link = GuardianStudentRelation.objects.filter(
+                    school=school, student=student, user__mobile=mobile,
+                ).exclude(status=RelationStatus.ACTIVE).first()
+                if previous_link and _has_custom_permissions(previous_link, student):
+                    raise ApiError(
+                        "PERMISSION_DENIED",
+                        "إعادة اعتماد هذه العلاقة تتطلب مدير المدرسة.",
+                        status_code=403,
+                    )
+            if (student.custody_revision or policy.get("is_custodian")) and not custody_confirmed:
+                review = propose_custody(
+                    student=student, membership=membership, kind=CustodyReview.Kind.REGISTRATION,
+                    data=data, registration=item, request=request,
+                )
+                return {"request": registration_payload(item), "custody_review_id": review.id}
+            item.access_policy = policy
+            item.custody_revision = student.custody_revision
             item.student = student
             item.contact_revision = student.guardian_contact_revision
             item.contact_bound = data["contact_bound"]
@@ -316,6 +360,11 @@ def decide_registration(*, school, membership, request_id, data, request=None):
         if data["delivery"] == "MANUAL":
             result["activation_url"] = url
             result["delivery_status"] = "MANUAL"
+        elif custody_confirmed:
+            transaction.on_commit(lambda: deliver_activation(
+                school=school, activation_id=activation.id, token=raw_token,
+            ))
+            result["delivery_status"] = "PENDING"
         else:
             result["delivery_status"] = deliver_activation(
                 school=school,
@@ -442,7 +491,9 @@ def reissue_activation(*, school, membership, request_id, data, request=None):
         )
         if item.status != RegistrationStatus.APPROVED or (
             item.contact_bound and item.contact_revision != student.guardian_contact_revision
-        ) or item.identifier_hash != student.national_id_lookup_hash:
+        ) or item.identifier_hash != student.national_id_lookup_hash or (
+            item.custody_revision != student.custody_revision
+        ):
             raise ApiError(
                 "ACTIVATION_INVALID", "يلزم مراجعة الطلب واعتماده مجدداً.", status_code=409
             )
@@ -508,6 +559,7 @@ def _validate_activation(activation, item, student, school):
         or item.status != RegistrationStatus.APPROVED
         or item.student_id != student.id
         or item.identifier_hash != student.national_id_lookup_hash
+        or item.custody_revision != student.custody_revision
         or (item.contact_bound and activation.contact_revision != student.guardian_contact_revision)
         or school.status != SchoolStatus.ACTIVE
         or get_school_access_mode(school) != FULL
@@ -594,11 +646,21 @@ def complete_activation(
                     "سجّل الدخول إلى حسابك الحالي.",
                     status_code=409,
                 ) from exc
-        relation, _ = GuardianStudentRelation.objects.select_for_update().get_or_create(
+        relation, created = GuardianStudentRelation.objects.select_for_update().get_or_create(
             school=activation.school,
             student=student,
             user=account,
         )
+        if created:
+            for field in ACCESS_FIELDS:
+                if field in item.access_policy:
+                    setattr(relation, field, item.access_policy[field])
+        elif relation.status != RelationStatus.ACTIVE and relation.updated_at >= item.approved_at:
+            raise ApiError(
+                "ACTIVATION_INVALID",
+                "تغيّرت حالة العلاقة. راجع المدرسة لاستكمال التفعيل.",
+                status_code=409,
+            )
         relation.status = RelationStatus.ACTIVE
         relation.relationship_type = item.relationship_type
         relation.approved_by = item.approved_by
@@ -616,7 +678,8 @@ def complete_activation(
         activation.used_at = timezone.now()
         activation.save(update_fields=["used_at", "updated_at"])
         item.status = RegistrationStatus.ACTIVATED
-        item.save(update_fields=["status", "updated_at"])
+        item.requested_by = account
+        item.save(update_fields=["status", "requested_by", "updated_at"])
         record_event(
             "PARENT_RELATION_ACTIVATED",
             school=activation.school,
@@ -628,7 +691,94 @@ def complete_activation(
         return account
 
 
-def decide_relation(*, school, membership, relation_id, data, request=None):
+@transaction.atomic
+def update_guardian_permissions(*, school, membership, relation_id, data, request=None,
+                                custody_confirmed=False):
+    _require_staff(school, membership)
+    if "SCHOOL_MANAGER" not in membership.role_codes():
+        raise ApiError("PERMISSION_DENIED", "إدارة الصلاحيات متاحة لمدير المدرسة.", status_code=403)
+    lock_parent_school(school.id)
+    queryset = GuardianStudentRelation.objects.filter(school=school)
+    student_id = queryset.filter(id=relation_id).values_list("student_id", flat=True).first()
+    if student_id is None:
+        raise ApiError("NOT_FOUND", "العلاقة غير متاحة.", status_code=404)
+    student = Student.objects.select_for_update().get(school=school, id=student_id)
+    relation = queryset.select_for_update().get(id=relation_id, student=student)
+    if relation.approval_revision != data["expected_revision"]:
+        raise ApiError(
+            "GUARDIAN_PERMISSIONS_CHANGED",
+            "تغيّرت الصلاحيات. أعد فتح العلاقة للمراجعة.",
+            status_code=409,
+        )
+    if student.merged_into_id or (
+        (data["receive_absence_sms"] or data["pickup_allowed"])
+        and relation.status != RelationStatus.ACTIVE
+    ):
+        raise ApiError(
+            "GUARDIAN_RELATION_INACTIVE",
+            "فعّل العلاقة قبل تخويل الاستلام أو الرسائل النصية.",
+            status_code=409,
+        )
+    if (
+        student.custody_revision or relation.is_custodian or data["is_custodian"]
+        or data.get("formal_restriction")
+    ) and not custody_confirmed:
+        if data.get("formal_restriction"):
+            # A verified protective restriction takes effect immediately. Any grant still
+            # waits for the second reviewer, including restoration after a declined review.
+            switches = ("can_view", "can_submit", "receive_notifications", "receive_absence_sms", "pickup_allowed")
+            for field in switches:
+                setattr(relation, field, getattr(relation, field) and data[field])
+            relation.approval_revision += 1
+            relation.save(update_fields=[*switches, "approval_revision", "updated_at"])
+            if data["manage_sms"]:
+                student.guardian_sms_managed = True
+                student.save(update_fields=["guardian_sms_managed"])
+            data = {**data, "expected_revision": relation.approval_revision}
+        return propose_custody(
+            student=student, membership=membership, kind=CustodyReview.Kind.PERMISSIONS,
+            data=data, relation=relation, request=request,
+        )
+    if data["receive_absence_sms"]:
+        queryset.filter(student=student, receive_absence_sms=True).exclude(id=relation.id).update(
+            receive_absence_sms=False,
+            approval_revision=F("approval_revision") + 1,
+            updated_at=timezone.now(),
+        )
+    if data["manage_sms"] or data["receive_absence_sms"]:
+        student.guardian_sms_managed = True
+    if data["manage_pickup"] or data["pickup_allowed"]:
+        student.guardian_pickup_managed = True
+    student.save(update_fields=["guardian_sms_managed", "guardian_pickup_managed", "updated_at"])
+    for field in PERMISSION_FIELDS:
+        setattr(relation, field, data[field])
+    if not relation.pickup_allowed:
+        relation.pickup_id_last4 = ""
+    relation.approval_revision += 1
+    relation.verification_note = data["verification_note"]
+    relation.approved_by = membership.user
+    relation.approved_at = timezone.now()
+    relation.save()
+    record_event(
+        "PARENT_PERMISSIONS_UPDATED", school=school, actor=membership.user, request=request,
+        target_type="GuardianStudentRelation", target_id=relation.id,
+        metadata={"revision": relation.approval_revision, **{
+            field: getattr(relation, field) for field in PERMISSION_FIELDS
+            if field not in {"pickup_id_last4", "authority_reference"}
+        }},
+    )
+    return relation
+
+
+def _has_custom_permissions(relation, student):
+    return (
+        relation.is_custodian or bool(relation.authority_reference) or not relation.can_view
+        or not relation.can_submit or not relation.receive_notifications
+        or student.guardian_sms_managed or student.guardian_pickup_managed
+    )
+
+
+def decide_relation(*, school, membership, relation_id, data, request=None, custody_confirmed=False):
     _require_staff(school, membership)
     index = (
         GuardianStudentRelation.objects.filter(id=relation_id, school=school)
@@ -644,6 +794,15 @@ def decide_relation(*, school, membership, relation_id, data, request=None):
             id=relation_id, school=school
         )
         if data["status"] == "ACTIVE":
+            if (
+                _has_custom_permissions(relation, student)
+                and "SCHOOL_MANAGER" not in membership.role_codes()
+            ):
+                raise ApiError(
+                    "PERMISSION_DENIED",
+                    "إعادة اعتماد هذه العلاقة تتطلب مدير المدرسة.",
+                    status_code=403,
+                )
             if len(data.get("verification_note", "").strip()) < 10:
                 raise ApiError("VERIFICATION_REQUIRED", "وثّق إعادة التحقق من صاحب الصفة.")
             relation.contact_bound = data.get("contact_bound", relation.contact_bound)
@@ -651,6 +810,12 @@ def decide_relation(*, school, membership, relation_id, data, request=None):
                 student.guardian_mobile
             ):
                 raise ApiError("CONTACT_MISMATCH", "يلزم التحقق المستقل عند اختلاف رقم التواصل.")
+            if student.custody_revision and not custody_confirmed:
+                review = propose_custody(
+                    student=student, membership=membership, kind=CustodyReview.Kind.RELATION,
+                    data=data, relation=relation, request=request,
+                )
+                return {"id": relation.id, "status": relation.status, "custody_review_id": review.id}
             relation.contact_revision = student.guardian_contact_revision
             relation.approved_contact_hash = contact_hash(
                 normalized_contact(student.guardian_mobile)
@@ -672,6 +837,8 @@ def decide_relation(*, school, membership, relation_id, data, request=None):
             relation.suspension_reason = data["reason"]
         relation.status = data["status"]
         relation.save()
+        if student.custody_revision and data["status"] != "ACTIVE":
+            advance_custody(student)
         from parents.request_models import ParentNotification
 
         if relation.status == RelationStatus.ACTIVE:

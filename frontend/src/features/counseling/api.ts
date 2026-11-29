@@ -293,13 +293,14 @@ export const getCounselorDashboard = (signal?: AbortSignal) =>
   apiRequest<DashboardKpis>(`${base}/dashboard/`, { signal });
 
 export const getCases = (
-  params: { status?: string; category?: string; sort?: string; page?: number },
+  params: { status?: string; category?: string; sort?: string; page?: number; attention?: string },
   signal?: AbortSignal,
 ) => {
   const query = new URLSearchParams();
   if (params.status) query.set("status", params.status);
   if (params.category) query.set("category", params.category);
   if (params.sort) query.set("sort", params.sort);
+  if (params.attention) query.set("attention", params.attention);
   if (params.page) query.set("page", String(params.page));
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return apiRequest<Paginated<CaseRow>>(`${base}/cases/${suffix}`, { signal });
@@ -322,6 +323,12 @@ export const closeCase = (
 export const reopenCase = (caseId: number, reason: string) =>
   apiRequest<CaseRow>(`${base}/cases/${caseId}/reopen/`, { method: "POST", body: { reason } });
 
+export const reassignCase = (caseId: number, counselorMembershipId: number) =>
+  apiRequest<CaseRow>(`${base}/cases/${caseId}/reassign/`, {
+    method: "POST",
+    body: { counselor_membership_id: counselorMembershipId },
+  });
+
 export const getSessions = (caseId: number, signal?: AbortSignal) =>
   apiRequest<SessionRow[]>(`${base}/cases/${caseId}/sessions/`, { signal });
 
@@ -334,6 +341,9 @@ export const addSession = (
     outcome?: string;
   },
 ) => apiRequest<SessionRow>(`${base}/cases/${caseId}/sessions/`, { method: "POST", body: payload });
+
+export const voidSession = (sessionId: number, reason: string) =>
+  apiRequest<SessionRow>(`${base}/sessions/${sessionId}/void/`, { method: "POST", body: { reason } });
 
 export const getPlans = (caseId: number, signal?: AbortSignal) =>
   apiRequest<PlanRow[]>(`${base}/cases/${caseId}/plans/`, { signal });

@@ -10,6 +10,8 @@ from django.utils import timezone
 
 from attendance.models import DailyAbsenceStatus, DailyAttendanceSummary, DailyCompleteness
 from common.tenant_rls import clear_tenant_context, tenant_context
+from parents.models import GuardianStudentRelation
+from parents.security import contact_hash
 from school_sms.models import AbsenceSmsNotice, AbsenceSmsStatus, SchoolSmsIntegration
 from school_sms.providers import SmsProviderError, SmsProviderResult, send_sms
 from school_sms.security import decrypt_secret
@@ -215,6 +217,38 @@ def test_preview_and_send_are_school_scoped_deduplicated_and_mocked(role_client,
 
 
 @pytest.mark.django_db
+def test_worker_uses_approved_guardian_and_rechecks_an_existing_queue(role_client, make_user):
+    manager, school, actor = role_client(["SCHOOL_MANAGER"])
+    student, _, day = _absence(school)
+    assert _integration(manager).status_code == 200
+    payload = {"date": day.isoformat(), "student_ids": [student.id]}
+    with patch("school_sms.tasks.send_absence_notice.delay"):
+        assert manager.post(SEND_URL, payload, content_type="application/json").status_code == 202
+    notice = AbsenceSmsNotice.objects.get(student=student)
+
+    guardian = make_user("0551900009")
+    relation = GuardianStudentRelation.objects.create(
+        school=school, student=student, user=guardian, status="ACTIVE", contact_bound=False,
+        approved_by=actor, approved_at=timezone.now(), contact_revision=student.guardian_contact_revision,
+        approved_contact_hash=contact_hash(student.guardian_mobile),
+    )
+    updated = manager.patch(f"/api/v1/staff/parents/relations/{relation.id}/permissions/", {
+        "expected_revision": relation.approval_revision,
+        "is_custodian": False, "can_view": True, "can_submit": True,
+        "receive_notifications": True, "receive_absence_sms": True,
+        "pickup_allowed": False, "pickup_id_last4": "", "authority_reference": "",
+        "verification_note": "تم توثيق المستلم المعتمد في سجل المدرسة",
+    }, content_type="application/json")
+    assert updated.status_code == 200, updated.content
+    with patch("school_sms.tasks.send_sms", return_value=SmsProviderResult(reference="approved")) as provider:
+        assert send_absence_notice(notice.id) == "failed"
+        provider.assert_not_called()
+        assert manager.post(SEND_URL, payload, content_type="application/json").status_code == 202
+        assert provider.call_count == 1
+        assert provider.call_args.kwargs["mobile"] == guardian.mobile
+
+
+@pytest.mark.django_db
 def test_manager_edits_one_school_template_and_worker_uses_first_name(role_client, make_school):
     school_a = make_school("مدرسة أ")
     school_b = make_school("مدرسة ب")
@@ -345,6 +379,16 @@ def test_vice_can_send_but_cannot_change_integration_and_teacher_cannot_view(
     assert _integration(vice, key="different-key").status_code == 403
     assert vice.get(PREVIEW_URL, {"date": day.isoformat()}).status_code == 200
     assert teacher.get(PREVIEW_URL, {"date": day.isoformat()}).status_code == 403
+    another_school = make_school()
+    with patch("school_sms.api.queue_absence_sms") as queue:
+        changed_school = vice.post(
+            SEND_URL,
+            {"date": day.isoformat(), "student_ids": [student.id], "expected_school_id": another_school.pk},
+            content_type="application/json",
+        )
+    assert changed_school.status_code == 409
+    assert changed_school.json()["code"] == "ACTIVE_SCHOOL_CHANGED"
+    queue.assert_not_called()
     assert (
         teacher.post(
             SEND_URL,
@@ -356,7 +400,7 @@ def test_vice_can_send_but_cannot_change_integration_and_teacher_cannot_view(
     with patch("school_sms.tasks.send_sms", return_value=SmsProviderResult()) as provider:
         response = vice.post(
             SEND_URL,
-            {"date": day.isoformat(), "student_ids": [student.id]},
+            {"date": day.isoformat(), "student_ids": [student.id], "expected_school_id": school.pk},
             content_type="application/json",
         )
     assert response.status_code == 202

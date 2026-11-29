@@ -6,7 +6,9 @@ import pytest
 from django.utils import timezone
 
 from audit.models import AuditAction, AuditLog
+from memberships.models import MembershipStatus
 from student_leaves.models import (
+    GateLeaveNotification,
     StudentGateRelease,
     StudentLeavePermission,
     StudentLeaveStatus,
@@ -199,6 +201,62 @@ def test_leave_create_and_cancel_invalidate_dashboard_cache(
     assert dashboard_key() != after_create
 
 
+def test_new_leave_notifies_each_active_guard_in_the_same_school(
+    env, role_client, make_user, make_membership
+):
+    school = env["school"]
+    first_guard, _, first_user = role_client(["GATE_GUARD"], school=school)
+    second_guard, _, second_user = role_client(["GATE_GUARD", "TEACHER"], school=school)
+    foreign_guard, _, _ = role_client(["GATE_GUARD"])
+    manager, _, _ = role_client(["SCHOOL_MANAGER"], school=school)
+    make_membership(
+        make_user("0550018101"), school, ["GATE_GUARD"], status=MembershipStatus.SUSPENDED
+    )
+    make_membership(make_user("0550018102", is_active=False), school, ["GATE_GUARD"])
+    student = env["students"][0]
+
+    created = create_leave(manager, student)
+    assert created.status_code == 201
+    leave_id = created.json()["id"]
+    assert create_leave(env["client"], student).status_code == 409
+    assert set(
+        GateLeaveNotification.objects.values_list("recipient_membership__user_id", flat=True)
+    ) == {first_user.id, second_user.id}
+    notice = {"leave_id": leave_id, "student_name": student.full_name}
+    read_url = f"{GATE_BASE}{leave_id}/notification/read/"
+    assert foreign_guard.get(GATE_BASE).json()["unread_notifications"] == []
+    assert foreign_guard.post(read_url).status_code == 204
+    assert manager.get(GATE_BASE).json()["unread_notifications"] == []
+    assert manager.post(read_url).status_code == 403
+
+    filtered = first_guard.get(GATE_BASE, {"search": "1234567890"}).json()
+    assert filtered["results"] == []
+    assert filtered["unread_notifications"] == [notice]
+    assert second_guard.get(GATE_BASE).json()["unread_notifications"] == [notice]
+    assert first_guard.post(read_url).status_code == 204
+    assert first_guard.post(read_url).status_code == 204
+    assert first_guard.get(GATE_BASE).json()["unread_notifications"] == []
+    assert first_guard.post(f"{GATE_BASE}{leave_id}/release/").status_code == 201
+    assert second_guard.get(GATE_BASE).json()["unread_notifications"] == [notice]
+
+
+def test_historical_and_cancelled_leaves_do_not_show_gate_notifications(env, role_client):
+    guard, _, _ = role_client(["GATE_GUARD"], school=env["school"])
+    client = env["client"]
+    student = env["students"][0]
+    historical = create_leave(client, student, leave_date=timezone.localdate() - timedelta(days=1))
+    assert historical.status_code == 201
+    assert not GateLeaveNotification.objects.exists()
+    created = create_leave(client, student)
+    assert created.status_code == 201
+    leave_id = created.json()["id"]
+    assert guard.get(GATE_BASE).json()["unread_notifications"]
+    assert client.post(
+        f"{BASE}{leave_id}/cancel/", {"reason": "أُلغي الاستئذان"}, content_type="application/json"
+    ).status_code == 200
+    assert guard.get(GATE_BASE).json()["unread_notifications"] == []
+
+
 def test_all_gate_guards_share_today_queue_and_first_confirmation_wins(env, role_client):
     created = create_leave(
         env["client"],
@@ -230,11 +288,17 @@ def test_all_gate_guards_share_today_queue_and_first_confirmation_wins(env, role
     confirmed = first_guard.post(f"{GATE_BASE}{leave_id}/release/")
     assert confirmed.status_code == 201
     assert confirmed.json()["gate_release"]["released_at"]
+    for field in ("recipient_name", "recipient_relationship", "recipient_id_last4"):
+        assert confirmed.json()[field] == ""
     assert StudentGateRelease.objects.filter(leave_permission_id=leave_id).count() == 1
 
     shared = second_guard.get(GATE_BASE).json()
     assert shared["summary"] == {"total": 1, "pending": 0, "released": 1}
     assert shared["results"][0]["gate_release"]["released_by_name"]
+    assert shared["results"][0]["recipient_id_last4"] == ""
+    assert env["client"].get(BASE, {"workflow": "released"}).json()["results"][0][
+        "recipient_id_last4"
+    ] == "4321"
 
     duplicate = second_guard.post(f"{GATE_BASE}{leave_id}/release/")
     assert duplicate.status_code == 409
@@ -264,6 +328,45 @@ def test_gate_scope_permissions_search_and_tenant_isolation(env, role_client):
     assert teacher.get(GATE_BASE).status_code == 403
     assert teacher.post(f"{GATE_BASE}1/release/").status_code == 403
     assert foreign_guard.get(GATE_BASE).json()["results"] == []
+
+
+def test_manager_workflow_filters_reflect_handoff_to_gate_and_history(env, role_client):
+    student = env["students"][0]
+    other_student = env["students"][1]
+    manager, _, _ = role_client(["SCHOOL_MANAGER"], school=env["school"])
+    guard, _, _ = role_client(["GATE_GUARD"], school=env["school"])
+    today = timezone.localdate()
+
+    pending = create_leave(env["client"], student).json()["id"]
+    historical = create_leave(manager, student, leave_date=today - timedelta(days=1)).json()["id"]
+    cancelled = create_leave(manager, other_student).json()["id"]
+    assert env["client"].post(
+        f"{BASE}{cancelled}/cancel/",
+        {"reason": "إلغاء قبل المغادرة"},
+        content_type="application/json",
+    ).status_code == 200
+
+    def list_stage(client, stage):
+        payload = client.get(BASE, {"workflow": stage}).json()
+        return [row["id"] for row in payload["results"]], payload["workflow_summary"]
+
+    rows, summary = list_stage(manager, "pending")
+    assert rows == [pending]
+    assert summary == {"pending": 1, "released": 0, "unconfirmed": 1, "cancelled": 1}
+    assert list_stage(manager, "unconfirmed")[0] == [historical]
+    assert list_stage(manager, "cancelled")[0] == [cancelled]
+    assert manager.get(BASE, {"workflow": "unknown"}).status_code == 400
+    assert [row["id"] for row in guard.get(GATE_BASE).json()["results"]] == [pending]
+
+    confirmation = guard.post(f"{GATE_BASE}{pending}/release/")
+    assert confirmation.status_code == 201
+    for client in (manager, env["client"]):
+        assert list_stage(client, "pending")[0] == []
+        rows, summary = list_stage(client, "released")
+        assert rows == [pending]
+        assert summary == {"pending": 0, "released": 1, "unconfirmed": 1, "cancelled": 1}
+        history = client.get(BASE, {"student": student.id, "workflow": "released"}).json()
+        assert history["results"][0]["gate_release"] == confirmation.json()["gate_release"]
 
 
 def test_recipient_last_four_validation_and_release_prevents_cancellation(env, role_client):

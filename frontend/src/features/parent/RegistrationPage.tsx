@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HeartHandshake } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -12,13 +12,17 @@ import { TextField } from "@/components/TextField";
 import { PageSkeleton } from "@/components/Skeleton";
 import { toCanonicalMobile, toLatinDigits } from "@/features/auth/mobile";
 import { withReturnTo } from "@/features/auth/returnTo";
+import { useMe } from "@/features/auth/useMe";
 import {
   getRegistration,
   getRegistrationStatus,
+  parentKey,
   registerParent,
 } from "@/features/parent/api";
 
 export function RegistrationPage() {
+  const me = useMe();
+  const queryClient = useQueryClient();
   const { schoolToken = "" } = useParams();
   const school = useQuery({
     queryKey: ["parent-public-school", schoolToken],
@@ -33,12 +37,13 @@ export function RegistrationPage() {
   const [receipt, setReceipt] = useState("");
   const [tracking, setTracking] = useState("");
   const [applicantNote, setApplicantNote] = useState("");
+  const submittedMobile = me.data?.mobile ?? mobile;
   const request = useMutation({
     mutationFn: async () => {
       await ensureCsrfCookie();
       return registerParent(schoolToken, {
         name: name.trim(),
-        mobile: toCanonicalMobile(mobile) ?? "",
+        mobile: toCanonicalMobile(submittedMobile) ?? "",
         student_identifier: toLatinDigits(identifier.trim()),
         relationship_type: relationship,
       });
@@ -48,6 +53,7 @@ export function RegistrationPage() {
       setName("");
       setMobile("");
       setIdentifier("");
+      if (me.data) void queryClient.invalidateQueries({ queryKey: parentKey(me.data.id, "registrations") });
     },
   });
   const status = useMutation({
@@ -71,7 +77,7 @@ export function RegistrationPage() {
   function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
-    if (!name.trim() || !identifier.trim() || !toCanonicalMobile(mobile)) {
+    if (!name.trim() || !identifier.trim() || !toCanonicalMobile(submittedMobile)) {
       setError("أكمل الاسم ومعرف الطالب وأدخل رقم جوال سعودي صحيحاً.");
       return;
     }
@@ -124,6 +130,7 @@ export function RegistrationPage() {
                 <Button variant="ghost" onClick={() => request.reset()}>
                   تقديم طلب آخر
                 </Button>
+                {me.data && <Link className="parent-link" to="/parent/account?section=add">متابعة طلبات الربط</Link>}
               </div>
             ) : (
               <form onSubmit={submit} className="space-y-4" noValidate>
@@ -142,10 +149,11 @@ export function RegistrationPage() {
                   dir="ltr"
                   autoComplete="tel"
                   required
-                  value={mobile}
+                  value={submittedMobile}
+                  readOnly={Boolean(me.data)}
                   onChange={(e) => setMobile(toLatinDigits(e.target.value))}
                   maxLength={20}
-                  description="تُقبل الأرقام العربية والصيغ 05 أو +966."
+                  description={me.data ? "يُربط الطلب بجوال حسابك الحالي." : "تُقبل الأرقام العربية والصيغ 05 أو +966."}
                 />
                 <TextField
                   label="معرف الطالب المسجل لدى المدرسة"
@@ -178,12 +186,12 @@ export function RegistrationPage() {
                 </Button>
               </form>
             )}
-            <Link
+            {!me.data && <Link
               className="mt-5 inline-flex min-h-11 items-center font-bold text-teal-800"
               to={withReturnTo("/login", `/parent/register/${schoolToken}`)}
             >
               لدي حساب بالفعل
-            </Link>
+            </Link>}
           </>
         )}
         <section className="mt-6 border-t border-slate-200 pt-5">

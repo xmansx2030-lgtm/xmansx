@@ -30,6 +30,10 @@ urlpatterns = [
     path("staff-imports/<int:job_id>/", views.StaffImportJobView.as_view()),
     path("staff-imports/<int:job_id>/process/", views.StaffImportProcessView.as_view()),
     path("staff-imports/<int:job_id>/preview/", views.StaffImportPreviewView.as_view()),
+    path(
+        "staff-imports/<int:job_id>/rows/<int:row_number>/",
+        views.StaffImportRowCorrectionView.as_view(),
+    ),
     path("staff-imports/<int:job_id>/commit/", views.StaffImportCommitView.as_view()),
     path("staff-imports/<int:job_id>/cancel/", views.StaffImportCancelView.as_view()),
 ]

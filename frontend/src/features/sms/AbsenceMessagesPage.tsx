@@ -172,31 +172,41 @@ export function AbsenceMessagesPage() {
   const selected = selection.key === contextKey ? selection.ids : new Set<number>();
   const [confirmContext, setConfirmContext] = useState<string | null>(null);
   const confirmOpen = confirmContext === contextKey;
-  const [result, setResult] = useState<{ key: string; message: string } | null>(null);
+  const [result, setResult] = useState<{ key: string; message: string; partial: boolean } | null>(null);
   const preview = useQuery({
     queryKey: schoolScopedKey(schoolId, "sms", "preview", date, page),
     queryFn: ({ signal }) => getAbsenceSmsPreview(date, page, signal),
-    enabled: schoolId > 0,
+    enabled: schoolId > 0 && Boolean(date),
     refetchInterval: (query) => query.state.data?.students.some(
       (student) => student.send_status === "QUEUED" || student.send_status === "SENDING",
     ) ? adaptivePollingInterval(POLLING.jobStatus)(query) : false,
     refetchIntervalInBackground: false,
   });
   const send = useMutation({
-    mutationFn: async ({ date: targetDate, studentIds }: { date: string; schoolId: number; contextKey: string; studentIds: number[] }) => {
+    mutationFn: async ({ date: targetDate, schoolId: targetSchool, studentIds }: { date: string; schoolId: number; contextKey: string; studentIds: number[] }) => {
       const total = { queued: 0, skipped: 0, queue_failed: 0 };
       for (let offset = 0; offset < studentIds.length; offset += 50) {
-        const result = await sendAbsenceSms(targetDate, studentIds.slice(offset, offset + 50));
-        total.queued += result.queued;
-        total.skipped += result.skipped;
-        total.queue_failed += result.queue_failed;
+        try {
+          const batch = await sendAbsenceSms(targetDate, studentIds.slice(offset, offset + 50), targetSchool);
+          total.queued += batch.queued;
+          total.skipped += batch.skipped;
+          total.queue_failed += batch.queue_failed;
+        } catch (error) {
+          if (offset === 0) throw error;
+          return { ...total, partial: true };
+        }
       }
-      return total;
+      return { ...total, partial: false };
     },
     onSuccess: (data, variables) => {
       setConfirmContext(null);
       setSelection({ key: variables.contextKey, ids: new Set() });
-      setResult({ key: variables.contextKey, message: `أُدرج ${data.queued} مستلم للإرسال، وتجاوز النظام ${data.skipped} مكرر، وتعذر جدولة ${data.queue_failed}.` });
+      const counts = `أُدرج ${data.queued} مستلم للإرسال، وتجاوز النظام ${data.skipped} مكرر، وتعذر جدولة ${data.queue_failed}.`;
+      setResult({
+        key: variables.contextKey,
+        message: data.partial ? `نتيجة الدفعات المؤكدة. ${counts} راجع الحالات قبل محاولة إرسال أي دفعة أخرى.` : counts,
+        partial: data.partial,
+      });
       void queryClient.invalidateQueries({ queryKey: schoolScopedKey(variables.schoolId, "sms", "preview") });
     },
     onError: (_error, variables) => {
@@ -234,8 +244,10 @@ export function AbsenceMessagesPage() {
       <Alert title="الإرسال يدوي بعد المراجعة" tone="info">
         يعتمد الإرسال على غياب الطالب في جميع التحاضير المعتمدة لفصله حتى الآن، ولو اعتمد فصل آخر عددًا مختلفًا من الحصص. لا ينتظر النظام اكتمال جدول اليوم، وقد تتغير حالة الغياب عند اعتماد تحضير لاحق. يُستبعد الغياب المعذور والطلاب بلا رقم ولي أمر صالح. قبول المزود للرسالة لا يثبت وصولها إلى الهاتف.
       </Alert>
-      {preview.isPending && <Spinner label="جارٍ إعداد قائمة الغياب..." />}
-      {preview.isError && <ErrorState error={preview.error} />}
+      {!date && <Alert title="اختر تاريخ الغياب" tone="info">ستظهر قائمة الغياب بعد اختيار التاريخ.</Alert>}
+      {date && preview.isPending && <Spinner label="جارٍ إعداد قائمة الغياب..." />}
+      {preview.isError && <section className="space-y-3 rounded-2xl bg-white p-4"><ErrorState error={preview.error} /><Button variant="secondary" disabled={preview.isFetching} onClick={() => void preview.refetch()}>إعادة تحميل قائمة الغياب</Button></section>}
+      {result?.key === contextKey && <p role="status" className={`rounded-2xl border p-4 text-sm font-bold ${result.partial ? "border-amber-200 bg-amber-50 text-amber-900" : "border-teal-200 bg-teal-50 text-teal-900"}`}>{result.message}</p>}
       {data && (
         <>
           {!data.integration.is_active && (
@@ -307,11 +319,10 @@ export function AbsenceMessagesPage() {
             <Pagination page={page} totalPages={Math.max(1, Math.ceil(data.total / data.page_size))} onChange={setPage} className="mt-5" />
           </section>
           <div className="flex flex-wrap items-center gap-3">
-            <Button disabled={!data.integration.is_active || selectedReadyIds.length === 0} onClick={() => setConfirmContext(contextKey)}>
+            <Button disabled={!data.integration.is_active || selectedReadyIds.length === 0 || preview.isError || send.isPending} onClick={() => { send.reset(); setConfirmContext(contextKey); }}>
               <Send aria-hidden size={16} /> مراجعة إرسال {selectedReadyIds.length} من {selectedCount} محدد
             </Button>
             {selectedCount > selectedReadyIds.length && <p className="text-sm text-amber-800">{selectedCount - selectedReadyIds.length} من المحددين لن تُرسل لهم رسالة بسبب عذر مقبول أو رقم ولي أمر غير صالح أو عدم وجود تحضير معتمد أو إشعار إرسال سابق.</p>}
-            {result?.key === contextKey && <p role="status" className="text-sm font-bold text-emerald-700">{result.message}</p>}
             {send.isError && <p role="alert" className="text-sm text-red-700">تعذر إكمال إرسال كل الدفعات. حدّث القائمة وراجع الحالات قبل إعادة المحاولة. {send.error.message}</p>}
           </div>
         </>
@@ -326,7 +337,7 @@ export function AbsenceMessagesPage() {
           </div>
           {selectedCount > selectedReadyIds.length && <p className="mt-2 text-sm font-bold text-amber-800">لن تُرسل رسائل إلى {selectedCount - selectedReadyIds.length} من المحددين غير الجاهزين حاليًا.</p>}
           <div className="mt-5 flex flex-wrap gap-3">
-            <Button loading={send.isPending} disabled={selectedReadyIds.length === 0} onClick={() => send.mutate({ date, schoolId, contextKey, studentIds: selectedReadyIds })}>تأكيد الإرسال</Button>
+            <Button loading={send.isPending} disabled={selectedReadyIds.length === 0 || preview.isError || !data.integration.is_active} onClick={() => send.mutate({ date, schoolId, contextKey, studentIds: selectedReadyIds })}>تأكيد الإرسال</Button>
             <Button variant="secondary" disabled={send.isPending} onClick={() => setConfirmContext(null)}>إلغاء</Button>
           </div>
           {send.isError && <p role="alert" className="mt-3 text-sm text-red-700">{send.error.message}</p>}

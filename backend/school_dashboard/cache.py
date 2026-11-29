@@ -18,6 +18,7 @@ from threading import Lock
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.cache.backends.redis import RedisCache
 from redis.exceptions import RedisError
 
 from common.cache import delete_if_value
@@ -111,7 +112,7 @@ def _release(key, token):
         release = getattr(cache, "delete_if_value", None)
         if release is not None:
             release(key, token)
-        elif hasattr(cache, "_cache"):
+        elif isinstance(cache, RedisCache):
             delete_if_value(cache, key, token)
         # Other backends leave the bounded lease to expire; never compare/delete
         # non-atomically, which could delete a successor's lock.

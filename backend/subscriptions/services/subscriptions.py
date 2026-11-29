@@ -180,13 +180,27 @@ def start_trial(*, school, plan_id: int, actor, trial_days: int | None = None, r
 def extend_trial(*, school, extra_days: int, actor, reason: str = "", request=None):
     """تمديد التجربة — كل تمديد يسجل القديم والجديد والفاعل والسبب (بند 38)."""
     subscription = _locked_live(school)
-    if subscription.status != SubscriptionStatus.TRIAL:
+    if effective_status(subscription) != SubscriptionStatus.TRIAL:
         raise ApiError("TRIAL_EXPIRED", "لا توجد فترة تجريبية جارية للتمديد.", status_code=409)
-    if extra_days <= 0:
-        raise ApiError("VALIDATION_ERROR", "مدة التمديد يجب أن تكون أكبر من صفر.")
+    return _extend_trial(
+        subscription, extra_days=extra_days, actor=actor, reason=reason, request=request,
+    )
 
+
+def _add_extension_days(start, extra_days: int):
+    if extra_days <= 0:
+        raise ApiError("INVALID_SUBSCRIPTION_DATE_RANGE", "مدة التمديد يجب أن تكون موجبة.")
+    try:
+        return start + timedelta(days=extra_days)
+    except OverflowError as exc:
+        raise ApiError(
+            "INVALID_SUBSCRIPTION_DATE_RANGE", "مدة التمديد تتجاوز نطاق التواريخ المسموح."
+        ) from exc
+
+
+def _extend_trial(subscription, *, extra_days: int, actor, reason: str, request):
     old_end = subscription.trial_ends_at or subscription.ends_at
-    new_end = old_end + timedelta(days=extra_days)
+    new_end = _add_extension_days(old_end, extra_days)
     subscription.trial_ends_at = new_end
     subscription.ends_at = new_end
     subscription.updated_by = actor
@@ -205,11 +219,11 @@ def extend_trial(*, school, extra_days: int, actor, reason: str = "", request=No
     )
     record_event(
         AuditAction.TRIAL_EXTENDED,
-        request=request, actor=actor, school=school,
+        request=request, actor=actor, school=subscription.school,
         target_type="SchoolSubscription", target_id=subscription.id,
         metadata={"days": extra_days},
     )
-    invalidate_school_entitlements(school)
+    invalidate_school_entitlements(subscription.school)
     return subscription
 
 
@@ -357,26 +371,22 @@ def change_plan(*, school, plan_id: int, actor, reason: str = "", request=None):
 
 @transaction.atomic
 def extend(*, school, extra_days: int, actor, reason: str = "", request=None):
+    """Extend the existing contract, including an already granted free plan."""
     subscription = _locked_live(school)
     if subscription.status in (SubscriptionStatus.CANCELLED, SubscriptionStatus.SUSPENDED):
         raise ApiError(
             "INVALID_PLAN_CHANGE", "لا يمكن تمديد اشتراك ملغى أو موقوف.", status_code=409
         )
-    if extra_days <= 0:
-        raise ApiError("INVALID_SUBSCRIPTION_DATE_RANGE", "مدة التمديد يجب أن تكون موجبة.")
-    if subscription.plan.price_amount == 0:
-        raise ApiError(
-            "FREE_PLAN_ALREADY_USED",
-            "لا يمكن تمديد الباقة المجانية؛ فهي متاحة لمرة واحدة فقط لكل مدرسة.",
-            status_code=409,
+    now = dj_timezone.now()
+    if effective_status(subscription, now=now) == SubscriptionStatus.TRIAL:
+        return _extend_trial(
+            subscription, extra_days=extra_days, actor=actor, reason=reason, request=request,
         )
 
     old_end = subscription.ends_at
-    extension_base = max(old_end, dj_timezone.now())
-    subscription.ends_at = extension_base + timedelta(days=extra_days)
-    # التمديد يعيد الحياة لعقد منتهٍ دون فقد أي بيان
-    if subscription.status == SubscriptionStatus.EXPIRED:
-        subscription.status = SubscriptionStatus.ACTIVE
+    subscription.ends_at = _add_extension_days(max(old_end, now), extra_days)
+    # The effective trial can end before the background job updates the stored status.
+    subscription.status = SubscriptionStatus.ACTIVE
     subscription.updated_by = actor
     subscription.save(update_fields=["ends_at", "status", "updated_by", "updated_at"])
 

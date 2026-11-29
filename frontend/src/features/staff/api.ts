@@ -1,4 +1,4 @@
-import { apiRequest, getCookie } from "@/api/client";
+import { apiRequest } from "@/api/client";
 import type { Paginated } from "@/features/students/api";
 
 const IMPORT_COMMIT_TIMEOUT_MS = 120_000;
@@ -69,6 +69,10 @@ export interface StaffImportJob {
   original_filename: string;
   headers: string[];
   header_row?: number;
+  source_sheet_names?: string[];
+  workbook_sheet_count?: number | null;
+  created_at?: string;
+  column_mapping?: Partial<Record<string, number>>;
   suggested_mapping: Partial<Record<string, number | null>> | null;
   total_rows: number;
   invalid_rows: number;
@@ -87,9 +91,16 @@ export interface StaffImportJob {
     invited?: number;
     roles_added?: number;
     profiles_updated?: number;
+    applied_rows?: number;
   };
+  has_review_report?: boolean;
+  source_import_id?: number | null;
+  correction_job_id?: number | null;
+  corrected_count?: number;
+  preview_revision?: number;
   error_code: string;
-  new_credentials?: { name: string; mobile_masked: string; temporary_password: string }[];
+  error_message?: string;
+  new_credentials?: { name: string; mobile_masked: string; temporary_password: string; row_number?: number }[];
 }
 
 export interface StaffPreviewRow {
@@ -100,10 +111,26 @@ export interface StaffPreviewRow {
     mobile_masked?: string;
     employee_number?: string | null;
     job_title?: string;
+    membership_status?: "DECLINED" | "SUSPENDED" | "LEFT" | null;
+    corrected?: boolean;
+    in_correction_draft?: boolean;
   };
   error_codes: string[];
   error_message: string;
 }
+
+export type StaffRowCorrection = {
+  full_name?: string;
+  mobile?: string;
+  employee_number?: string;
+  job_title?: string;
+};
+
+export type StaffRowCorrectionResult = {
+  job: StaffImportJob;
+  source: StaffImportJob | null;
+  row: Pick<StaffPreviewRow, "status" | "error_codes" | "error_message">;
+};
 
 export function getStaff(
   params: { page?: number; search?: string; role?: string; status?: string },
@@ -188,22 +215,21 @@ export const deleteStaff = (id: number) =>
 
 // ---- الاستيراد ----
 
-export async function uploadStaffImportFile(file: File): Promise<StaffImportJob> {
+export function uploadStaffImportFile(file: File): Promise<StaffImportJob> {
   const formData = new FormData();
   formData.append("file", file);
-  const response = await fetch("/api/v1/staff-imports/", {
+  return apiRequest<StaffImportJob>("/staff-imports/", {
     method: "POST",
-    credentials: "include",
-    headers: { "X-CSRFToken": getCookie("csrftoken") ?? "" },
     body: formData,
+    timeoutMs: IMPORT_COMMIT_TIMEOUT_MS,
   });
-  const body = (await response.json()) as StaffImportJob & { message?: string };
-  if (!response.ok) throw new Error(body.message ?? "تعذر رفع الملف.");
-  return body;
 }
 
 export const getStaffImportJob = (jobId: number, signal?: AbortSignal) =>
   apiRequest<StaffImportJob>(`/staff-imports/${jobId}/`, { signal });
+
+export const getStaffImportHistory = (signal?: AbortSignal) =>
+  apiRequest<StaffImportJob[]>("/staff-imports/", { signal });
 
 export const processStaffImportJob = (
   jobId: number,
@@ -219,9 +245,16 @@ export const getStaffImportPreview = (jobId: number, category: string, page: num
     `/staff-imports/${jobId}/preview/?category=${encodeURIComponent(category)}&page=${page}`,
   );
 
-export const commitStaffImportJob = (jobId: number) =>
+export const correctStaffImportRow = (jobId: number, rowNumber: number, correction: StaffRowCorrection) =>
+  apiRequest<StaffRowCorrectionResult>(`/staff-imports/${jobId}/rows/${rowNumber}/`, {
+    method: "PATCH",
+    body: correction,
+  });
+
+export const commitStaffImportJob = (jobId: number, previewRevision?: number) =>
   apiRequest<StaffImportJob>(`/staff-imports/${jobId}/commit/`, {
     method: "POST",
+    body: { preview_revision: previewRevision },
     timeoutMs: IMPORT_COMMIT_TIMEOUT_MS,
   });
 

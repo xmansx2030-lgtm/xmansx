@@ -10,7 +10,7 @@ from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
 from platform_team import services
-from platform_team.access import PlatformCapability, get_platform_access
+from platform_team.access import ROLE_CAPABILITIES, PlatformCapability, get_platform_access
 from platform_team.models import PlatformStaffRole
 from subscriptions.permissions import PlatformAPIView
 
@@ -110,7 +110,12 @@ class PlatformTeamView(PlatformAPIView):
             {
                 "members": services.list_team(),
                 "roles": [
-                    {"value": value, "label": label} for value, label in PlatformStaffRole.choices
+                    {
+                        "value": value,
+                        "label": label,
+                        "capabilities": sorted(ROLE_CAPABILITIES[value]),
+                    }
+                    for value, label in PlatformStaffRole.choices
                 ],
             }
         )

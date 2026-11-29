@@ -42,6 +42,7 @@ class IntegrationInputSerializer(serializers.Serializer):
 
 class SendAbsenceInputSerializer(serializers.Serializer):
     date = serializers.DateField()
+    expected_school_id = serializers.IntegerField(min_value=1, required=False)
     student_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1), min_length=1, max_length=50
     )
@@ -97,6 +98,13 @@ class AbsenceSmsSendView(SchoolScopedAPIView):
     def post(self, request: Request) -> Response:
         serializer = SendAbsenceInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        expected_school_id = serializer.validated_data.get("expected_school_id")
+        if expected_school_id is not None and expected_school_id != request.school.pk:
+            raise ApiError(
+                "ACTIVE_SCHOOL_CHANGED",
+                "تغيّرت المدرسة النشطة. افتح قائمة الغياب للمدرسة الحالية قبل الإرسال.",
+                status_code=409,
+            )
         target_date = serializer.validated_data["date"]
         if target_date > school_now(request.school).date():
             raise ApiError("VALIDATION_ERROR", "لا يمكن إرسال غياب بتاريخ مستقبلي.")

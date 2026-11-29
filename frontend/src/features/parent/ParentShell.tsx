@@ -7,10 +7,12 @@ import {
   NotebookPen,
   UserRound,
 } from "lucide-react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useEffect } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "@/components/Button";
 import { useLogout, useMe } from "@/features/auth/useMe";
 import { SpaceSwitchButton } from "@/features/parent/SpaceSwitchButton";
+import "./parentPortal.css";
 
 const links = [
   { to: "/parent", label: "أبنائي", Icon: Home },
@@ -23,19 +25,23 @@ export function ParentShell() {
   const me = useMe();
   const logout = useLogout();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [pathname]);
   return (
-    <div className="min-h-dvh bg-[#f4f8f6]" data-testid="parent-shell">
+    <div className="parent-portal" data-testid="parent-shell">
       <a href="#parent-content" className="skip-link">
         الانتقال إلى المحتوى
       </a>
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3">
-          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-teal-800 text-white">
+      <header className="parent-topbar">
+        <div className="parent-wrap parent-topbar-inner">
+          <span className="parent-brand-icon">
             <HeartHandshake aria-hidden size={22} />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-base font-black">بوابة ولي الأمر</p>
-            <p className="truncate text-xs text-slate-500">{me.data?.name}</p>
+            <p className="text-sm font-black sm:text-base">بوابة ولي الأمر</p>
+            <p className="truncate text-xs text-slate-600">{me.data?.name}</p>
           </div>
           {(me.data?.memberships.length ?? 0) > 0 && (
             <SpaceSwitchButton
@@ -60,19 +66,18 @@ export function ParentShell() {
       </header>
       <nav
         aria-label="تنقل بوابة ولي الأمر"
-        className="sticky top-[69px] z-20 border-b border-slate-200 bg-white"
+        className="parent-nav"
       >
-        <div className="mx-auto grid max-w-6xl grid-cols-5 px-2">
+        <div className="parent-wrap parent-nav-inner">
           {links.map(({ to, label, Icon }) => (
             <NavLink
               key={to}
               to={to}
               end={to === "/parent"}
-              className={({ isActive }) =>
-                `flex min-h-14 flex-col items-center justify-center gap-1 border-b-2 px-1 py-2 text-xs font-bold sm:flex-row sm:gap-2 sm:text-sm ${isActive ? "border-teal-700 bg-teal-50 text-teal-900" : "border-transparent text-slate-500 hover:bg-slate-50"}`
-              }
+              className="parent-nav-link"
+              data-section-active={to === "/parent" && pathname.startsWith("/parent/children/") ? "" : undefined}
             >
-              <Icon aria-hidden size={17} />
+              <Icon aria-hidden size={19} />
               {label}
             </NavLink>
           ))}
@@ -80,7 +85,7 @@ export function ParentShell() {
       </nav>
       <main
         id="parent-content"
-        className="mx-auto w-full max-w-6xl px-3 py-5 sm:px-6 sm:py-8"
+        className="parent-wrap parent-main"
         tabIndex={-1}
       >
         <Outlet />

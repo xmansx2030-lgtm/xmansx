@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, ClipboardCheck, Search, ShieldCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, ClipboardCheck, Clock3, LockKeyhole, Search, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -48,6 +48,10 @@ const FEMININE_STATUS_LABELS: Record<LocalStatus, string> = {
   PRESENT: "حاضرة",
   ABSENT: "غائبة",
 };
+
+function schoolTime(value: string, timeZone: string) {
+  return new Intl.DateTimeFormat("ar-SA", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(value));
+}
 
 function marksFromSession(session: AttendanceSessionData): Record<number, LocalMark> {
   const map: Record<number, LocalMark> = {};
@@ -137,8 +141,24 @@ function AttendanceSessionForm() {
   const [draftStatus, setDraftStatus] = useState<"none" | "saved" | "unavailable">("none");
   const [draftRestored, setDraftRestored] = useState(false);
   const [periodChanged, setPeriodChanged] = useState(false);
+  const [elapsedDeadline, setElapsedDeadline] = useState<string | null>(null);
+  const editDeadline = session?.edit_deadline ?? null;
+  const editExpired = editDeadline !== null && (elapsedDeadline === editDeadline || !session?.can_edit);
+  useEffect(() => {
+    if (editDeadline === null) return;
+    const timer = window.setTimeout(
+      () => setElapsedDeadline(editDeadline),
+      Math.max(0, Date.parse(editDeadline) - Date.now() + 1),
+    );
+    return () => window.clearTimeout(timer);
+  }, [editDeadline]);
   const reasonRequired = canPrepareAdministratively && (editing || administrative);
-  const backTo = administrative ? `/attendance/monitoring?date=${target.date}&period=${target.period_sequence}&status=${session?.status === "SUBMITTED" ? "ALL" : "INCOMPLETE"}` : "/workspace";
+  const monitoringSectionId = (location.state as { monitoringSectionId?: number } | null)?.monitoringSectionId;
+  const returnToSection = monitoringSectionId !== undefined && String(monitoringSectionId) === sectionId;
+  const monitoringStatus = returnToSection || session?.status === "SUBMITTED" ? "ALL" : "INCOMPLETE";
+  const backTo = administrative
+    ? `/attendance/monitoring?date=${target.date}&period=${target.period_sequence}&status=${monitoringStatus}${returnToSection ? `&section=${monitoringSectionId}` : ""}`
+    : "/workspace";
 
   // مزامنة أثناء العرض (نمط adjusting state during render) — مرة واحدة لكل جلسة
   const [loadedSessionId, setLoadedSessionId] = useState<number | null>(null);
@@ -236,7 +256,7 @@ function AttendanceSessionForm() {
         <ErrorState error={previewQuery.error} />
         <p className="mt-3">
           <Link to={backTo} className="text-blue-700 underline">
-            العودة للرئيسية
+            {administrative ? "العودة للمتابعة" : "العودة للرئيسية"}
           </Link>
         </p>
       </section>
@@ -252,23 +272,14 @@ function AttendanceSessionForm() {
           icon={ClipboardCheck}
           eyebrow="معاينة الفصل"
           title={<span data-testid="preview-section-name">{sectionTitle}</span>}
-          description="راجع بيانات الفصل والحصة قبل إنشاء جلسة التحضير. لن يظهر الفصل قيد التحضير إلا بعد التأكيد أدناه."
+          description="راجع الفصل والحصة قبل بدء التحضير."
           tone={administrative ? "executive" : "teacher"}
           badge="لم يبدأ"
-          meta={<><span>{preview.period.name}</span><span className="text-white/30">•</span><span dir="ltr">{preview.period.start_time} – {preview.period.end_time}</span><span className="text-white/30">•</span><span>{preview.attendance_date}</span></>}
-          actions={(
-            <Link
-              to={backTo}
-              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-bold text-white ring-1 ring-white/15 transition hover:bg-white/15 sm:w-auto"
-            >
-              <ArrowRight aria-hidden size={17} />
-              اختيار فصل آخر
-            </Link>
-          )}
+          meta={<><span>{preview.period.name}</span><span aria-hidden>·</span><bdi dir="ltr">{preview.period.start_time} – {preview.period.end_time}</bdi><span aria-hidden>·</span><bdi>{preview.attendance_date}</bdi></>}
         />
 
         <section
-          className="rounded-3xl border border-teal-200 bg-white p-5 shadow-lg shadow-teal-950/5 sm:p-7"
+          className="teacher-panel p-5 sm:p-7"
           data-testid="attendance-start-confirmation"
         >
           <div className="flex flex-col items-start gap-4 sm:flex-row">
@@ -276,12 +287,12 @@ function AttendanceSessionForm() {
               <ShieldCheck aria-hidden size={24} />
             </span>
             <div className="min-w-0">
-              <h1 className="text-xl font-black text-slate-900">تأكيد الفصل قبل البدء</h1>
+              <h2 className="text-xl font-bold text-slate-900">تأكيد الفصل قبل البدء</h2>
               <p className="mt-2 text-sm leading-7 text-slate-600">
                 ستبدأ تحضير <strong className="text-slate-950">{sectionTitle}</strong> في {preview.period.name}،
                 وعدد {studentsLabel} المسجلين {preview.section.students_count}.
               </p>
-              <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+              <p className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700">
                 {administrative ? "سيُحفظ اعتماد التحضير باسمك مع سبب التدخل الإداري. راجع الفصل والحصة قبل البدء." : "لن تُنشأ جلسة ولن يظهر «قيد التحضير» للوكيل قبل ضغط زر البدء."}
               </p>
             </div>
@@ -294,7 +305,7 @@ function AttendanceSessionForm() {
               to={backTo}
               className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-center text-sm font-bold text-slate-700 hover:bg-slate-50 sm:w-auto"
             >
-              إلغاء واختيار فصل آخر
+              {returnToSection ? "العودة لمتابعة الفصل" : "إلغاء واختيار فصل آخر"}
             </Link>
             <Button
               className="w-full justify-center sm:w-auto"
@@ -314,6 +325,7 @@ function AttendanceSessionForm() {
   if (!session) return null;
 
   const marking = session.status === "IN_PROGRESS" || editing;
+  const canEdit = session.can_edit && !editExpired;
 
   const setStatus = (studentId: number, status: TeacherAttendanceStatus) => {
     const next = { ...marks, [studentId]: { status } };
@@ -329,7 +341,7 @@ function AttendanceSessionForm() {
   };
 
   const handleSubmit = async () => {
-    if (reasonRequired && !reason.trim()) return;
+    if (pending || (editing && !canEdit) || (reasonRequired && !reason.trim())) return;
     setPending(true);
     setActionError(null);
     setRosterNotice(false);
@@ -372,6 +384,9 @@ function AttendanceSessionForm() {
               setDraftRestored(false);
             }
           }
+        } else if (error instanceof ApiError && error.code === "ATTENDANCE_EDIT_WINDOW_EXPIRED") {
+          setSession({ ...session, can_edit: false });
+          setActionError(error);
         } else if (error instanceof ApiError && (error.code === "ATTENDANCE_SESSION_ALREADY_SUBMITTED" || error.code === "ATTENDANCE_SESSION_CHANGED")) {
           const refreshed = await getSession(session.id);
           setSession(refreshed);
@@ -400,23 +415,23 @@ function AttendanceSessionForm() {
         icon={ClipboardCheck}
         eyebrow={administrative ? "تحضير إداري" : "جلسة التحضير"}
         title={<span data-testid="session-section-name">{sectionLabel(session.section.grade_name, session.section.name, session.section.department)}</span>}
-        description={`التحضير بخيارين فقط: ${schoolType === "GIRLS" ? "حاضرة أو غائبة" : "حاضر أو غائب"}. جميع ${studentsLabel} ${schoolType === "GIRLS" ? "حاضرات" : "حاضرون"} افتراضيًا حتى تحدد الغياب.`}
+        description={marking ? `حدّد الغياب فقط. بقية ${studentsLabel} يُسجّل حضورهم تلقائيًا.` : "راجع سجل الحضور المعتمد لهذه الحصة."}
         tone={administrative ? "executive" : "teacher"}
-        badge={session.status === "SUBMITTED" && !editing ? "تم الاعتماد" : editing ? "تعديل معتمد" : "قيد التحضير"}
-        meta={<><span>{session.period.name}</span><span className="text-white/30">•</span><span dir="ltr">{session.period.start_time} – {session.period.end_time}</span><span className="text-white/30">•</span><span>{session.attendance_date}</span></>}
+        badge={editing ? "قيد التعديل" : session.status === "SUBMITTED" ? "تم الاعتماد" : "قيد التحضير"}
+        meta={<><span>{session.period.name}</span><span aria-hidden>·</span><bdi dir="ltr">{session.period.start_time} – {session.period.end_time}</bdi><span aria-hidden>·</span><bdi>{session.attendance_date}</bdi></>}
         actions={(
           <Link
             to={backTo}
-            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-bold text-white ring-1 ring-white/15 transition hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:w-auto"
+            className={`inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition sm:w-auto ${administrative ? "bg-white/10 text-white ring-1 ring-white/15 hover:bg-white/15" : "border border-slate-300 bg-white text-teal-800 hover:bg-teal-50"}`}
           >
             <ArrowRight aria-hidden size={17} />
             العودة للمتابعة
           </Link>
         )}
       >
-        <div className="flex flex-wrap gap-2 text-sm" data-testid="live-summary">
-          <span className="rounded-full bg-emerald-400/15 px-3 py-1 font-bold text-emerald-100 ring-1 ring-emerald-300/20">{statusLabels.PRESENT} {summary.present}</span>
-          <span className="rounded-full bg-red-400/15 px-3 py-1 font-bold text-red-100 ring-1 ring-red-300/20">{statusLabels.ABSENT} {summary.absent}</span>
+        <div className="flex flex-wrap gap-2 text-sm" data-testid="live-summary" aria-live="polite" aria-atomic="true">
+          <span className="rounded-full bg-emerald-100 px-3 py-1 font-bold text-emerald-900">{statusLabels.PRESENT} {summary.present}</span>
+          <span className="rounded-full bg-red-100 px-3 py-1 font-bold text-red-900">{statusLabels.ABSENT} {summary.absent}</span>
         </div>
       </PageHeader>
 
@@ -428,28 +443,25 @@ function AttendanceSessionForm() {
         {draftStatus === "saved" ? `${draftRestored ? "استُعيدت اختيارات الغياب من المسودة. " : ""}المسودة محفوظة على هذا الجهاز فقط؛ لا يُعتمد التحضير حتى تضغط إرسال التحضير.` : "تعذر حفظ المسودة على هذا الجهاز. أبقِ الصفحة مفتوحة وأرسل التحضير لحفظه واعتماده."}
       </p>}
 
-      {session.status === "SUBMITTED" && !editing && (
-          <div
-            className="flex flex-col items-stretch gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900 sm:flex-row sm:items-center sm:justify-between"
-            data-testid="submitted-banner"
-          >
-            <span>
-              تم إرسال التحضير بواسطة {session.submitted_by ?? "—"}
-              {session.submitted_at &&
-                ` في ${new Date(session.submitted_at).toLocaleString("ar-SA")}`}
+      {session.status === "SUBMITTED" && (
+        <section className="teacher-panel flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5" data-testid="submitted-banner">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-800">
+              {canEdit && editDeadline ? <Clock3 aria-hidden size={19} /> : canEdit ? <CheckCircle2 aria-hidden size={19} /> : <LockKeyhole aria-hidden size={19} />}
             </span>
-            {session.can_edit && (
-              <Button
-                variant="secondary"
-                className="w-full justify-center sm:w-auto"
-                onClick={beginEditing}
-                data-testid="edit-button"
-              >
-                تعديل
-              </Button>
-            )}
+            <div className="min-w-0 text-sm" aria-live="polite">
+              <p className="font-bold text-slate-900" data-testid="attendance-edit-status">
+                {editExpired ? "انتهت مهلة التعديل" : canEdit && editDeadline ? <>التعديل متاح حتى <time dateTime={editDeadline}>{schoolTime(editDeadline, session.period.timezone)}</time></> : canEdit ? "تم اعتماد التحضير" : "التحضير للعرض فقط"}
+              </p>
+              <p className="mt-1 break-words text-slate-600">
+                {editExpired ? `يمكن للمدير أو الوكيل تصحيح السجل. ${editing ? "اختياراتك الحالية لم تُحفظ." : ""}` :
+                  <>اعتمد التحضير {session.submitted_by ?? "—"}{session.submitted_at && <> في <time dateTime={session.submitted_at}>{schoolTime(session.submitted_at, session.period.timezone)}</time></>}.</>}
+              </p>
+            </div>
           </div>
-        )}
+          {canEdit && !editing && <Button variant="secondary" className="w-full sm:w-auto" onClick={beginEditing} data-testid="edit-button">تعديل</Button>}
+        </section>
+      )}
 
       {rosterNotice && (
         <p
@@ -462,8 +474,8 @@ function AttendanceSessionForm() {
       )}
       {actionError != null && !marking && <ErrorState error={actionError} />}
 
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="border-b border-slate-100 bg-gradient-to-l from-slate-50 to-white p-4 sm:p-5">
+      <section className="teacher-panel overflow-hidden">
+        <div className="teacher-panel-heading">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-bold text-slate-900">قائمة {studentsLabel}</h2>
@@ -515,24 +527,27 @@ function AttendanceSessionForm() {
               >
                 <div className="min-w-0">
                   <p className="break-words font-medium text-slate-800">{student.full_name}</p>
-                  <p className="text-xs text-slate-400" dir="ltr">
+                  <p className="text-xs text-slate-500"><bdi dir="ltr">
                     {student.national_id_masked}
-                  </p>
+                  </bdi></p>
+                  {student.custody_review_required && <p className="mt-1 text-xs font-bold text-amber-800">
+                    يتطلب الاستئذان مراجعة الحضانة لدى الوكيل قبل السماح بالخروج.
+                  </p>}
                 </div>
                 {marking ? (
-                  <div className="grid w-full grid-cols-2 items-center gap-1.5 sm:flex sm:w-auto sm:flex-wrap">
+                  <div role="group" aria-label={`حضور ${student.full_name}`} className="grid w-full grid-cols-2 items-center gap-1.5 sm:flex sm:w-auto sm:flex-wrap">
                     {(["PRESENT", "ABSENT"] as const).map((option) => (
                       <button
                         key={option}
                         type="button"
                         onClick={() => setStatus(student.student_id, option)}
-                        disabled={pending}
+                        disabled={pending || (editing && !canEdit)}
                         aria-pressed={status === option}
-                        className={`min-h-10 w-full rounded-xl px-3 py-1.5 text-sm font-bold transition-all sm:w-auto ${
+                        className={`min-h-11 w-full rounded-xl px-4 py-1.5 text-sm font-bold transition-colors disabled:opacity-70 sm:w-auto ${
                           status === option
                             ? option === "PRESENT"
-                              ? "bg-green-600 text-white"
-                              : "bg-red-600 text-white"
+                              ? "bg-emerald-100 text-emerald-900 ring-1 ring-inset ring-emerald-400"
+                              : "bg-red-700 text-white"
                             : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                         }`}
                       >
@@ -575,8 +590,8 @@ function AttendanceSessionForm() {
         )}
       </section>
 
-      {marking && (
-        <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-lg shadow-slate-900/5 sm:p-5">
+      {marking && (editing || administrative || actionError != null) && (
+        <section className="teacher-panel space-y-3 p-4 sm:p-5">
           {(editing || administrative) && (
             <label className="block text-sm">
               <span className="mb-1 block text-slate-600">{editing ? reasonRequired ? "سبب التصحيح الإداري (مطلوب)" : "سبب التعديل (اختياري)" : "سبب التحضير الإداري (مطلوب)"}</span>
@@ -586,6 +601,7 @@ function AttendanceSessionForm() {
                 onChange={(e) => setReason(e.target.value)}
                 maxLength={300}
                 required={reasonRequired}
+                disabled={pending || (editing && !canEdit)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 placeholder={administrative && !editing ? "مثال: استكمال تحضير الفصل لعدم اعتماد المعلم" : undefined}
                 data-testid={editing ? "edit-reason" : "administrative-reason"}
@@ -593,15 +609,15 @@ function AttendanceSessionForm() {
             </label>
           )}
           {actionError != null && <ErrorState error={actionError} />}
-          <div className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
-            <p className="text-sm text-slate-500">
-              سيُرسل غياب {summary.absent}، والبقية {schoolType === "GIRLS" ? "حاضرات" : "حاضرون"} تلقائيًا.
-            </p>
-            <div className="grid gap-2 sm:flex">
+        </section>
+      )}
+      {marking && (
+        <section className={`teacher-panel flex flex-wrap items-center justify-between gap-2 p-3 sm:px-5 ${administrative ? "" : "teacher-submit-bar"}`} aria-label="إجراءات التحضير">
+            <p className="text-sm font-medium text-slate-700">سيُرسل غياب {summary.absent}، والبقية {schoolType === "GIRLS" ? "حاضرات" : "حاضرون"} تلقائيًا.</p>
+            <div className="flex flex-wrap gap-2">
               <Button
-                className="w-full justify-center sm:w-auto"
                 onClick={() => void handleSubmit()}
-                disabled={pending || (reasonRequired && !reason.trim())}
+                disabled={pending || (editing && !canEdit) || (reasonRequired && !reason.trim())}
                 data-testid="submit-attendance"
               >
                 {pending ? "جارٍ الإرسال..." : editing ? "حفظ التعديل" : administrative ? "اعتماد التحضير" : "إرسال التحضير"}
@@ -609,18 +625,18 @@ function AttendanceSessionForm() {
               {editing && (
                 <Button
                   variant="secondary"
-                  className="w-full justify-center sm:w-auto"
+                  disabled={pending}
                   onClick={() => {
                     setEditing(false);
                     setMarks(marksFromSession(session));
                     setActionError(null);
+                    setReason("");
                   }}
                 >
                   إلغاء
                 </Button>
               )}
             </div>
-          </div>
         </section>
       )}
     </div>

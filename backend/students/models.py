@@ -87,6 +87,9 @@ class Student(TimestampedModel):
     guardian_mobile = models.CharField(max_length=16, blank=True, default="")  # مطبع إن وجد
     # PostgreSQL owns revision changes, including queryset/bulk/direct SQL writes.
     guardian_contact_revision = models.PositiveIntegerField(default=1, db_default=1, editable=False)
+    guardian_sms_managed = models.BooleanField(default=False, db_default=False, editable=False)
+    guardian_pickup_managed = models.BooleanField(default=False, db_default=False, editable=False)
+    custody_revision = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     merged_into = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.PROTECT,
         related_name="merged_duplicates",

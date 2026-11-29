@@ -297,6 +297,16 @@ def test_search_by_name(role_client):
 
 
 @pytest.mark.django_db
+def test_vice_can_find_an_active_student_by_student_number(role_client):
+    client, school, _ = role_client(["VICE_PRINCIPAL"])
+    student = _make_student(school, "1012345678", "أحمد العتيبي", number="GATE-QA-001")
+    _make_student(school, "1012345679", "خالد الشمري", number="GATE-QA-002")
+    response = client.get(STUDENTS_URL, {"search": "gate-qa-001", "status": "ACTIVE"})
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()["results"]] == [student.id]
+
+
+@pytest.mark.django_db
 def test_search_by_national_id_exact_via_hmac(role_client):
     client, school, _ = role_client(["SCHOOL_MANAGER"])
     _make_student(school, "1012345678", "أحمد")

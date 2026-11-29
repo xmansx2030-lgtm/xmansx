@@ -116,7 +116,7 @@ describe("warning rules settings (Phase 11)", () => {
 
     renderApp("/settings");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: "الإنذارات" }));
+    await user.click(await screen.findByRole("tab", { name: "قواعد الإنذارات" }));
 
     const absence = await screen.findByTestId("rule-UNEXCUSED_FULL_DAY_ABSENCE");
     expect(within(absence).getByTestId("threshold-UNEXCUSED_FULL_DAY_ABSENCE-LEVEL_1")).toHaveValue(3);
@@ -135,7 +135,7 @@ describe("warning rules settings (Phase 11)", () => {
 
     renderApp("/settings");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: "الإنذارات" }));
+    await user.click(await screen.findByRole("tab", { name: "قواعد الإنذارات" }));
     const input = await screen.findByTestId("threshold-UNEXCUSED_FULL_DAY_ABSENCE-LEVEL_1");
     await user.clear(input);
     await user.type(input, "9");
@@ -154,7 +154,7 @@ describe("warning rules settings (Phase 11)", () => {
 
     renderApp("/settings");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: "الإنذارات" }));
+    await user.click(await screen.findByRole("tab", { name: "قواعد الإنذارات" }));
     const input = await screen.findByTestId("threshold-UNEXCUSED_FULL_DAY_ABSENCE-LEVEL_1");
     await user.clear(input);
     await user.type(input, "2");
@@ -265,6 +265,41 @@ describe("warnings dashboard (Phase 11)", () => {
     expect(
       calls.some((c) => c.url.includes("warning_type=MORNING_LATE_OCCURRENCES")),
     ).toBe(true);
+  });
+
+  it("shows cancelled warnings in the school history with their issue and cancellation data", async () => {
+    const actualWarning = {
+      ...WARNING_ROW,
+      academic_year: "2026/2027",
+      status: "VOIDED",
+      voided_at: "2026-08-20T10:00:00Z",
+      void_reason: "إلغاء تلقائي بعد تحديث الغياب",
+      document_id: 41,
+    };
+    const history = { count: 1, next: null, previous: null, results: [actualWarning] };
+    const { calls } = mockApi({
+      "/auth/me/": { body: roleMe(["SCHOOL_MANAGER"]) },
+      "/warnings/eligibility/": { body: ELIGIBILITY },
+      "/school/academic-years/": { body: [{ id: 1, name: "2026/2027" }] },
+      "/warnings/21/": { body: { ...actualWarning, current_metric_value: 4, metric_drifted: true, snapshot: {} } },
+      "/warnings/": { body: history },
+    });
+
+    renderApp("/warnings");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("link", { name: "سجل الإنذارات" }));
+    await user.selectOptions(await screen.findByLabelText("حالة الإنذار"), "VOIDED");
+    await user.selectOptions(await screen.findByLabelText("العام الدراسي"), "1");
+    await waitFor(() => expect(calls.some((call) => call.url.includes("status=VOIDED&academic_year=1"))).toBe(true));
+    const row = await screen.findByTestId("warning-21");
+    expect(row).toHaveTextContent("ملغى");
+    expect(within(row).queryByRole("link", { name: "تنزيل PDF" })).not.toBeInTheDocument();
+    expect(within(row).getByRole("link", { name: "محمد أحمد" })).toHaveAttribute("href", "/students/5/attendance?tab=warnings");
+    await user.click(within(row).getByRole("button", { name: "التفاصيل" }));
+    const detail = await screen.findByTestId("detail-21");
+    expect(detail).toHaveTextContent("عند الإصدار: 5");
+    expect(detail).toHaveTextContent("حاليًا: 4");
+    expect(detail).toHaveTextContent("إلغاء تلقائي بعد تحديث الغياب");
   });
 
   it("teacher has no warnings nav link", async () => {

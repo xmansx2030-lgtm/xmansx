@@ -93,6 +93,7 @@ class AuditAction(models.TextChoices):
     EXCUSE_APPROVED = "EXCUSE_APPROVED", "اعتماد عذر غياب"
     EXCUSE_REJECTED = "EXCUSE_REJECTED", "رفض عذر غياب"
     EXCUSE_CANCELLED = "EXCUSE_CANCELLED", "إلغاء عذر غياب"
+    WARNING_ELIGIBILITY_RESTORED = "WARNING_ELIGIBILITY_RESTORED", "عودة استحقاق إنذار بعد إلغاء عذر"
     EXCUSE_ATTACHMENT_UPLOADED = "EXCUSE_ATTACHMENT_UPLOADED", "رفع مرفق عذر"
     EXCUSE_ATTACHMENT_REMOVED = "EXCUSE_ATTACHMENT_REMOVED", "حذف مرفق عذر"
     # المرحلة 12 — الإجراءات والمستندات (بلا محتوى PDF ولا snapshot كامل: البند 94)

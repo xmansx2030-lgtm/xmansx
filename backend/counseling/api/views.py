@@ -270,7 +270,10 @@ class CaseListView(CounselingAPIView):
         queryset = queryset.annotate(
             next_due=Min(
                 "plans__activities__due_date",
-                filter=Q(plans__activities__status=ActivityStatus.PENDING),
+                filter=Q(
+                    plans__status=PlanStatus.ACTIVE,
+                    plans__activities__status=ActivityStatus.PENDING,
+                ),
             )
         )
         queryset = sort_cases(queryset, request.query_params.get("sort", "recent"))

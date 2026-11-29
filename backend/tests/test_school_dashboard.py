@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from django.utils import timezone
 
 from academics.models import (
     AcademicYear,
@@ -25,7 +26,7 @@ from school_dashboard.ranges import compare, resolve_range, resolve_scope
 from school_dashboard.selectors import attendance as attendance_selectors
 from school_dashboard.selectors import attention as attention_selectors
 from school_dashboard.selectors import followup as followup_selectors
-from students.models import Grade, Section
+from students.models import Grade, Section, StudentEnrollment
 from tests.attendance_helpers import make_students
 
 TZ = ZoneInfo("Asia/Riyadh")
@@ -722,7 +723,7 @@ def test_attention_queue_collects_operational_items(env):
     student = env["students"][0]
     full_day_absent(env, student)
     recalc(env)
-    create_excuse(
+    excuse = create_excuse(
         school=env["school"], membership=env["vice"], student=student,
         reason_type="MEDICAL_REPORT", notes="",
         targets=[{"attendance_date": DAY}],
@@ -732,10 +733,14 @@ def test_attention_queue_collects_operational_items(env):
         student=student, category="CLASSROOM_BEHAVIOR", reason_code="SLEEPING_IN_CLASS",
         description="ملاحظة صفية تحتاج متابعة.",
     )
-    queue = attention_selectors.attention_queue(school=env["school"])
+    queue = attention_selectors.attention_queue(school=env["school"], roles=["SCHOOL_MANAGER"])
     kinds = {item["kind"] for item in queue["items"]}
     assert "EXCUSE_PENDING" in kinds
     assert "REFERRAL_UNASSIGNED" in kinds
+    referral_item = next(item for item in queue["items"] if item["kind"] == "REFERRAL_UNASSIGNED")
+    assert referral_item["target_url"] == f"/referrals?referral={referral_item['entity_id']}"
+    excuse_item = next(item for item in queue["items"] if item["kind"] == "EXCUSE_PENDING")
+    assert excuse_item["target_url"] == f"/excuses?excuse={excuse.id}"
     # كل عنصر يحمل هدف تنقل ونوع كيان — طابور عمل لا تصنيف طلاب
     for item in queue["items"]:
         assert item["target_url"]
@@ -748,6 +753,8 @@ def test_submitted_late_section_is_history_not_an_open_attention_item(monkeypatc
         attention_selectors,
         "get_current_section_attendance_statuses",
         lambda **_kwargs: {
+            "period": {"sequence": 1},
+            "date": "2026-08-16",
             "sections": [
                 {
                     "section_id": 1,
@@ -773,6 +780,9 @@ def test_submitted_late_section_is_history_not_an_open_attention_item(monkeypatc
 
     assert [item["entity_id"] for item in items] == [2]
     assert items[0]["reason_code"] == "SECTION_NOT_SUBMITTED"
+    assert items[0]["target_url"] == (
+        "/attendance/monitoring?date=2026-08-16&period=1&status=OVERDUE_OPEN&section=2"
+    )
 
 
 @pytest.mark.django_db
@@ -812,6 +822,69 @@ def test_today_operations_is_on_track_when_all_sections_submitted_late(env, monk
     assert result["operational_state"] == "ON_TRACK"
     assert "اكتمل تحضير جميع فصول" in result["headline"]
     assert "اعتمد 1 فصل متأخرًا" in result["headline"]
+
+
+@pytest.mark.django_db
+def test_manager_daily_preparation_lists_only_sections_without_any_record(
+    env, role_client, monkeypatch,
+):
+    school, grade, year = env["school"], env["grade"], env["year"]
+    now = datetime.combine(DAY, time(8, 50), tzinfo=TZ)  # Between lessons.
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    manager, _, _ = role_client(["SCHOOL_MANAGER"], school=school)
+    deputy, _, _ = role_client(["VICE_PRINCIPAL"], school=school)
+
+    make_session(env, 1)  # Earlier approved session is enough.
+    waiting = env["section_b"]
+    waiting.department = "المسار العام"
+    waiting.save(update_fields=["department"])
+    make_students(school, waiting, year, 1, prefix="90101")
+    make_session(env, 1, day=DAY - timedelta(days=1), section=waiting)
+
+    draft = Section.objects.create(school=school, grade=grade, name="3", code="3")
+    make_students(school, draft, year, 1, prefix="90102")
+    make_session(env, 2, section=draft, status="IN_PROGRESS")
+
+    Section.objects.create(school=school, grade=grade, name="4", code="4")
+    inactive = Section.objects.create(
+        school=school, grade=grade, name="5", code="5", is_active=False,
+    )
+    make_students(school, inactive, year, 1, prefix="90103")
+    future = Section.objects.create(school=school, grade=grade, name="6", code="6")
+    make_students(school, future, year, 1, prefix="90104")
+    StudentEnrollment.objects.filter(section=future).update(enrolled_at=DAY + timedelta(days=1))
+
+    expected = {
+        "status": "AVAILABLE",
+        "sections_without_records": [{
+            "section_id": waiting.id, "section_name": waiting.name,
+            "grade_name": grade.name, "department": waiting.department,
+        }],
+    }
+    response = manager.get("/api/v1/dashboard/today/")
+    assert response.status_code == 200, response.json()
+    assert response.json()["has_active_period"] is False
+    assert response.json()["daily_preparation"] == expected
+    overview = manager.get("/api/v1/dashboard/overview/?preset=TODAY")
+    assert overview.status_code == 200, overview.json()
+    assert overview.json()["today_operations"]["daily_preparation"] == expected
+    assert "daily_preparation" not in deputy.get("/api/v1/dashboard/today/").json()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("day", "expected"), [
+    (DAY, "BEFORE_FIRST_PERIOD"),
+    (DAY + timedelta(days=2), "NO_SCHEDULE"),
+])
+def test_daily_preparation_does_not_list_sections_before_school_starts(
+    env, monkeypatch, day, expected,
+):
+    now = datetime.combine(day, time(6, 59), tzinfo=TZ)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    result = attendance_selectors.today_operations(
+        school=env["school"], include_daily_preparation=True
+    )
+    assert result["daily_preparation"] == {"status": expected, "sections_without_records": []}
 
 
 # ---------- النطاقات والمقارنة ----------

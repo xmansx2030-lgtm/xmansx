@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
+import { Alert } from "@/components/Alert";
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
 import { Spinner } from "@/components/Spinner";
@@ -18,6 +21,7 @@ import {
 } from "@/features/excuses/api";
 import { StatusBadge, formatDate } from "@/features/excuses/ExcusesPage";
 import { useActiveSchoolId } from "@/features/settings/hooks";
+import { LEVEL_LABELS } from "@/features/warnings/api";
 
 /** تفاصيل العذر: النطاق، التغطية الفعلية، المرفقات، وإجراءات دورة الحياة. */
 export function ExcuseDetailCard({
@@ -34,25 +38,28 @@ export function ExcuseDetailCard({
   const schoolId = useActiveSchoolId();
   const queryClient = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
   const [preview, setPreview] = useState<ExcusePreview | null>(null);
   const [reason, setReason] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const detailKey = schoolScopedKey(schoolId, "excuse-detail", excuseId);
 
   const detail = useQuery({
-    queryKey: schoolScopedKey(schoolId, "excuse-detail", excuseId),
+    queryKey: detailKey,
     queryFn: ({ signal }) => getExcuse(excuseId, signal),
     enabled: schoolId > 0,
   });
+  useEffect(() => {
+    if (detail.isSuccess) detailHeading.current?.focus();
+  }, [detail.isSuccess, excuseId]);
 
   const refreshAll = () => {
-    queryClient.invalidateQueries({
-      queryKey: schoolScopedKey(schoolId, "excuse-detail", excuseId),
-    });
+    void queryClient.invalidateQueries({ queryKey: detailKey });
     onChanged();
   };
 
   const refreshAttendanceAndWarnings = () => {
-    for (const key of ["warnings", "documents", "student-profile-summary", "dashboard", "reports"]) {
+    for (const key of ["warnings", "documents", "student-actions", "student-profile-summary", "dashboard", "reports"]) {
       void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, key) });
     }
     refreshAll();
@@ -87,7 +94,11 @@ export function ExcuseDetailCard({
 
   const cancelMutation = useMutation({
     mutationFn: () => cancelExcuse(excuseId, reason),
-    onSuccess: refreshAttendanceAndWarnings,
+    onSuccess: (cancelled) => {
+      queryClient.setQueryData(detailKey, cancelled);
+      setActionError(null);
+      refreshAttendanceAndWarnings();
+    },
     onError: (error: { message?: string }) =>
       setActionError(error.message ?? "تعذر إلغاء العذر."),
   });
@@ -107,9 +118,15 @@ export function ExcuseDetailCard({
   });
 
   if (detail.isPending) return <Spinner />;
-  if (detail.isError) return <ErrorState error={detail.error} />;
+  if (detail.isError) return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <ErrorState error={detail.error} />
+      <Button variant="secondary" onClick={onClose}>إغلاق التفاصيل</Button>
+    </section>
+  );
   const excuse = detail.data;
   const activeCoverages = excuse.coverages.filter((c) => c.status === "ACTIVE");
+  const restored = cancelMutation.data?.restored_warning;
 
   return (
     <div
@@ -118,7 +135,7 @@ export function ExcuseDetailCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold">{excuse.student.full_name}</h2>
+          <h2 ref={detailHeading} tabIndex={-1} className="text-lg font-bold">{excuse.student.full_name}</h2>
           <p className="text-sm text-slate-600">
             {excuse.reason_type_label}
             <span className="mx-2">•</span>
@@ -129,6 +146,21 @@ export function ExcuseDetailCard({
           إغلاق
         </Button>
       </div>
+
+      {restored && (
+        <Alert
+          tone="warning"
+          title="عاد استحقاق الإنذار بعد إلغاء العذر"
+          live
+          actions={(
+            <Link to={restored.target_url} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-amber-800 px-4 py-2 font-bold text-white hover:bg-amber-900">
+              فتح استحقاق الطالب <ArrowLeft aria-hidden size={16} />
+            </Link>
+          )}
+        >
+          <p>أيام الغياب بدون عذر <strong>{restored.current_value}</strong> · حد {LEVEL_LABELS[restored.level]} <strong>{restored.threshold}</strong></p>
+        </Alert>
+      )}
 
       {excuse.notes && <p className="text-sm text-slate-700">الملاحظات: {excuse.notes}</p>}
 

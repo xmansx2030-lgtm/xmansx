@@ -4,6 +4,7 @@ from rest_framework import serializers
 from student_leaves.models import StudentLeaveStatus
 
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+LEAVE_WORKFLOW_STATES = ("pending", "released", "unconfirmed", "cancelled")
 
 
 class StudentLeaveFilterSerializer(serializers.Serializer):
@@ -15,6 +16,7 @@ class StudentLeaveFilterSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
     )
+    workflow = serializers.ChoiceField(choices=LEAVE_WORKFLOW_STATES, required=False)
 
 
 class GateStudentLeaveFilterSerializer(serializers.Serializer):
@@ -37,6 +39,8 @@ class CreateStudentLeaveSerializer(serializers.Serializer):
         allow_blank=True,
         default="",
     )
+    pickup_relation_id = serializers.IntegerField(min_value=1, required=False)
+    custody_ack_revision = serializers.IntegerField(min_value=1, required=False)
 
     def validate_leave_date(self, value):
         if value > timezone.localdate():
@@ -54,3 +58,7 @@ class CreateStudentLeaveSerializer(serializers.Serializer):
 
 class CancelStudentLeaveSerializer(serializers.Serializer):
     reason = serializers.CharField(min_length=3, max_length=300, trim_whitespace=True)
+
+
+class GateReleaseSerializer(serializers.Serializer):
+    recipient_id_last4 = serializers.RegexField(r"\A[0-9]{4}\Z", required=False, default="")

@@ -42,6 +42,46 @@ class ReceiptSerializer(serializers.Serializer):
     applicant_note = serializers.CharField(max_length=600, required=False)
 
 
+class GuardianAccessSerializer(serializers.Serializer):
+    is_custodian = serializers.BooleanField()
+    can_view = serializers.BooleanField()
+    can_submit = serializers.BooleanField()
+    receive_notifications = serializers.BooleanField()
+    authority_reference = serializers.CharField(max_length=150, allow_blank=True)
+
+    def validate(self, attrs):
+        if not attrs["can_view"] and (attrs["can_submit"] or attrs["receive_notifications"]):
+            raise serializers.ValidationError(
+                "تقديم الطلبات وتنبيهات البوابة يتطلبان صلاحية المتابعة."
+            )
+        if attrs["is_custodian"] and not attrs["authority_reference"]:
+            raise serializers.ValidationError({"authority_reference": "أدخل مرجع إثبات الحضانة."})
+        return attrs
+
+
+class GuardianPermissionsSerializer(GuardianAccessSerializer):
+    expected_revision = serializers.IntegerField(min_value=1)
+    receive_absence_sms = serializers.BooleanField()
+    pickup_allowed = serializers.BooleanField()
+    pickup_id_last4 = serializers.RegexField(r"\A[0-9]{4}\Z", allow_blank=True)
+    manage_sms = serializers.BooleanField(default=False)
+    manage_pickup = serializers.BooleanField(default=False)
+    verification_note = serializers.CharField(min_length=10, max_length=600)
+    formal_restriction = serializers.BooleanField(default=False)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs["formal_restriction"] and not attrs["authority_reference"]:
+            raise serializers.ValidationError({"authority_reference": "أدخل مرجع القيد الرسمي."})
+        if attrs["pickup_allowed"] and not (
+            attrs["pickup_id_last4"] and attrs["authority_reference"]
+        ):
+            raise serializers.ValidationError(
+                "أدخل مرجع تخويل الاستلام وآخر أربعة أرقام من هوية المستلم."
+            )
+        return attrs
+
+
 class RegistrationDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["APPROVE", "REJECT", "NEEDS_INFO"])
     student_id = serializers.IntegerField(min_value=1, required=False)
@@ -49,6 +89,7 @@ class RegistrationDecisionSerializer(serializers.Serializer):
     decision_reason = serializers.CharField(max_length=300, required=False, allow_blank=True)
     contact_bound = serializers.BooleanField(default=True)
     delivery = serializers.ChoiceField(choices=["SMS", "MANUAL"], default="SMS")
+    access_policy = GuardianAccessSerializer(required=False)
 
 
 class RelationDecisionSerializer(serializers.Serializer):
@@ -154,6 +195,8 @@ class MorningSerializer(serializers.Serializer):
 
 
 class ChildSerializer(serializers.Serializer):
+    can_submit = serializers.BooleanField(required=False)
+    receive_notifications = serializers.BooleanField(required=False)
     relation_id = serializers.IntegerField()
     school = FamilySchoolSerializer()
     status = serializers.CharField()
@@ -218,6 +261,7 @@ class ParentHistorySerializer(serializers.Serializer):
 
 
 class RegistrationRowSerializer(serializers.Serializer):
+    needs_reapproval = serializers.BooleanField(required=False)
     id = serializers.IntegerField()
     name = serializers.CharField()
     mobile_masked = serializers.CharField()
@@ -272,6 +316,7 @@ class ActivationDeliverySerializer(serializers.Serializer):
     request = RegistrationRowSerializer(required=False)
     activation_url = serializers.URLField(required=False)
     delivery_status = serializers.CharField(required=False)
+    custody_review_id = serializers.IntegerField(required=False)
 
 
 class StaffRelationSerializer(serializers.Serializer):
@@ -286,6 +331,16 @@ class StaffRelationSerializer(serializers.Serializer):
     contact_revision = serializers.IntegerField()
     approval_revision = serializers.IntegerField()
     suspension_reason = serializers.CharField()
+    is_custodian = serializers.BooleanField()
+    can_view = serializers.BooleanField()
+    can_submit = serializers.BooleanField()
+    receive_notifications = serializers.BooleanField()
+    receive_absence_sms = serializers.BooleanField()
+    pickup_allowed = serializers.BooleanField()
+    pickup_id_last4 = serializers.CharField()
+    authority_reference = serializers.CharField()
+    sms_managed = serializers.BooleanField()
+    pickup_managed = serializers.BooleanField()
 
 
 class StaffRelationsSerializer(serializers.Serializer):
@@ -298,6 +353,41 @@ class StaffRelationsSerializer(serializers.Serializer):
 class RelationDecisionResultSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     status = serializers.CharField()
+    custody_review_id = serializers.IntegerField(required=False)
+
+
+class CustodyDecisionSerializer(serializers.Serializer):
+    approve = serializers.BooleanField()
+    note = serializers.CharField(min_length=10, max_length=600)
+
+
+class CustodyDecisionResultSerializer(ActivationDeliverySerializer):
+    id = serializers.IntegerField()
+    status = serializers.CharField()
+
+
+class CustodyReviewSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    kind = serializers.CharField()
+    status = serializers.CharField()
+    student_name = serializers.CharField()
+    guardian_name = serializers.CharField()
+    proposed_by = serializers.CharField()
+    proposed_by_id = serializers.IntegerField(allow_null=True)
+    reviewed_by = serializers.CharField()
+    reviewed_at = serializers.DateTimeField(allow_null=True)
+    verification_note = serializers.CharField()
+    policy = serializers.DictField()
+    review_note = serializers.CharField()
+
+
+class OwnRegistrationSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    school_id = serializers.IntegerField()
+    school_name = serializers.CharField()
+    status = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    decision_reason = serializers.CharField()
 
 
 class ParentSettingsResultSerializer(serializers.Serializer):

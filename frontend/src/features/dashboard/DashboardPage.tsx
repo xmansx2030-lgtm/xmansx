@@ -8,8 +8,8 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronDown,
+  ClipboardCheck,
   Clock3,
-  DoorOpen,
   FileCheck2,
   Filter,
   GraduationCap,
@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
-  Sparkles,
   UsersRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -53,9 +52,14 @@ import {
   getToday,
   getTrend,
 } from "@/features/dashboard/api";
+import { ManagerDashboardHeader } from "@/features/dashboard/ManagerDashboardHeader";
 import { TrendChart } from "@/features/dashboard/TrendChart";
+import { actionableOverdue, DeputyWorkspace } from "@/features/dashboard/DeputyWorkspace";
+import { LEVEL_LABELS, type WarningLevel } from "@/features/warnings/api";
 import type { SchoolType } from "@/types/auth";
 import { roleLabel as schoolRoleLabel, studentCountLabel, studentLabel, studentPluralLabel } from "@/utils/roles";
+import "./managerDashboard.css";
+import "./deputyDashboard.css";
 
 /** تحديث متدرج ومتباعد بين التبويبات لمنع موجة طلبات متزامنة عند بداية الحصة. */
 const livePollInterval = adaptivePollingInterval(POLLING.dashboardLive);
@@ -79,6 +83,10 @@ function localIsoDate(offsetDays = 0): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+const dashboardDateFormat = new Intl.DateTimeFormat("ar-SA-u-ca-gregory", {
+  weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Riyadh",
+});
+
 /**
  * لوحة إدارة المدرسة (م15) — طبقة قراءة فوق أنظمة قائمة.
  *
@@ -87,6 +95,10 @@ function localIsoDate(offsetDays = 0): string {
  */
 export function DashboardPage() {
   const me = useMe();
+  return <DashboardWorkspace key={me.data?.active_school?.id ?? 0} me={me} />;
+}
+
+function DashboardWorkspace({ me }: { me: ReturnType<typeof useMe> }) {
   const queryClient = useQueryClient();
   const activeSchoolId = me.data?.active_school?.id ?? 0;
 
@@ -95,6 +107,8 @@ export function DashboardPage() {
   const [toDate, setToDate] = useState(localIsoDate());
   const [gradeId, setGradeId] = useState<number | "">("");
   const [sectionId, setSectionId] = useState<number | "">("");
+  const [preparationOpen, setPreparationOpen] = useState(false);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
 
   const filters: DashboardFilters = { preset, fromDate, toDate, gradeId, sectionId };
   const filterKey = [preset, fromDate, toDate, gradeId, sectionId];
@@ -117,17 +131,20 @@ export function DashboardPage() {
   const operationalEnabled =
     enabled &&
     (!canManageCalendar || setupReady);
-  const analyticsEnabled = operationalEnabled;
+  const analyticsVisible = operationalEnabled && analyticsOpen;
+  const invalidRange = preset === "CUSTOM" && (!fromDate || !toDate || fromDate > toDate);
+  const analyticsEnabled = analyticsVisible && !invalidRange;
+  const overviewEnabled = operationalEnabled && (canManageCalendar || analyticsOpen) && !invalidRange;
 
   const sectionsListQuery = useQuery({
     queryKey: schoolScopedKey(activeSchoolId, "attendance", "sections"),
     queryFn: ({ signal }) => getAttendanceSections(signal),
-    enabled: analyticsEnabled,
+    enabled: analyticsVisible,
   });
   const overviewQuery = useQuery({
     queryKey: schoolScopedKey(activeSchoolId, "dashboard", "overview", ...filterKey),
     queryFn: ({ signal }) => getOverview(filters, signal),
-    enabled: analyticsEnabled,
+    enabled: overviewEnabled,
     refetchInterval: overviewPollInterval,
     refetchIntervalInBackground: false,
   });
@@ -180,15 +197,16 @@ export function DashboardPage() {
     schoolType,
   );
   const liveToday = todayQuery.data ?? (canManageCalendar ? overviewQuery.data?.today_operations : undefined);
-  const highPriorityCount =
-    attentionQuery.data?.items.filter((item) => item.priority === "HIGH").length ?? 0;
-  const lastUpdatedAt = Math.max(
-    todayQuery.dataUpdatedAt,
-    attentionQuery.dataUpdatedAt,
-    canManageCalendar ? overviewQuery.dataUpdatedAt : 0,
-  );
+  const lastUpdatedAt = todayQuery.data
+    ? todayQuery.dataUpdatedAt
+    : liveToday ? overviewQuery.dataUpdatedAt : 0;
+  const dashboardContext = overviewQuery.data?.context;
+  const reportDate = liveToday?.date ?? dashboardContext?.today;
+  const academicContext = [dashboardContext?.academic_year?.name, dashboardContext?.semester?.name]
+    .filter(Boolean).join(" · ");
   const isRefreshing =
-    setupReadinessQuery.isFetching || todayQuery.isFetching || attentionQuery.isFetching || overviewQuery.isFetching;
+    setupReadinessQuery.isFetching || todayQuery.isFetching || attentionQuery.isFetching || overviewQuery.isFetching
+    || (analyticsEnabled && (trendQuery.isFetching || sectionsQuery.isFetching));
   const grades = useMemo(() => {
     const map = new Map<number, string>();
     for (const s of sectionsListQuery.data ?? []) {
@@ -206,75 +224,64 @@ export function DashboardPage() {
     if (operationalEnabled) {
       refreshes.push(todayQuery.refetch(), attentionQuery.refetch());
       refreshes.push(queryClient.refetchQueries({ queryKey: preparationKey(activeSchoolId), type: "active" }));
-      if (canManageCalendar) refreshes.push(overviewQuery.refetch());
+      if (overviewEnabled) refreshes.push(overviewQuery.refetch());
+      if (analyticsEnabled) refreshes.push(trendQuery.refetch(), sectionsQuery.refetch());
     }
     void Promise.all(refreshes);
   }
 
+  const headerStatus = setupChecking ? (
+    <p className="text-xs text-amber-100" data-testid="dashboard-setup-checking">جارٍ التحقق من جاهزية المدرسة</p>
+  ) : setupIncomplete ? (
+    <p className="text-xs text-amber-100" data-testid="dashboard-setup-status">الإعداد غير مكتمل</p>
+  ) : setupFailed ? (
+    <p className="text-xs text-rose-200" data-testid="dashboard-setup-failed-status">حالة الجاهزية غير مؤكدة</p>
+  ) : (
+    <p className="text-xs text-white/75" data-testid="dashboard-last-updated">
+      {lastUpdatedAt > 0
+        ? `آخر تحديث للحضور ${new Date(lastUpdatedAt).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}`
+        : "يتحدّث الحضور تلقائيًا"}
+    </p>
+  );
+
   return (
-    <div className="ds-page" data-testid="dashboard-page">
-      <PageHeader
-        icon={Sparkles}
-        eyebrow="مركز قيادة المدرسة"
-        title={me.data?.active_school?.name ?? "لوحة إدارة المدرسة"}
-        description={setupIncomplete || setupChecking
-          ? "أكمل خطوات التهيئة بالترتيب لتصبح المدرسة جاهزة للتشغيل اليومي."
-          : setupFailed
-            ? "تعذر التحقق من جاهزية المدرسة؛ لن نعرض حالة تشغيل غير مؤكدة."
-            : "متابعة مباشرة لما يحدث الآن، وما يحتاج إلى إجراء إداري دون تأخير."}
+    <div className={canManageCalendar ? "ds-page manager-dashboard" : "ds-page deputy-dashboard"} data-testid="dashboard-page">
+      {canManageCalendar ? (
+        <ManagerDashboardHeader
+          schoolName={me.data?.active_school?.name}
+          roleLabel={workspaceRoleLabel}
+          dateLabel={reportDate ? dashboardDateFormat.format(new Date(`${reportDate}T12:00:00+03:00`)) : undefined}
+          academicContext={academicContext}
+          attentionCount={attentionQuery.data?.total}
+          status={headerStatus}
+          ready={setupReady}
+          refreshing={isRefreshing}
+          onRefresh={refreshOperationalData}
+        />
+      ) : <PageHeader
+        icon={ClipboardCheck}
+        eyebrow={workspaceRoleLabel}
+        title="لوحة المتابعة"
+        description={me.data?.active_school?.name}
         tone="executive"
-        badge={workspaceRoleLabel}
-        meta={overviewQuery.isSuccess ? (
+        meta={reportDate || academicContext ? (
           <span className="flex flex-wrap items-center gap-2" data-testid="dashboard-context">
             <CalendarDays aria-hidden size={14} />
-            {overviewQuery.data.context.academic_year?.name ?? "لا يوجد عام دراسي نشط"}
-            {overviewQuery.data.context.semester ? ` · ${overviewQuery.data.context.semester.name}` : ""}
-            <span>· {overviewQuery.data.context.today}</span>
+            {reportDate && <time dateTime={reportDate}>{dashboardDateFormat.format(new Date(`${reportDate}T12:00:00+03:00`))}</time>}
+            {academicContext && <span>{academicContext}</span>}
           </span>
         ) : undefined}
         actions={(
-          <div className="flex flex-col items-start gap-3 lg:items-end">
-            <div className="flex flex-wrap items-center gap-2">
-              {highPriorityCount > 0 && (
-                <span className="inline-flex items-center gap-2 rounded-xl bg-red-500/15 px-3 py-2 text-xs font-bold text-red-100 ring-1 ring-red-400/25">
-                  <ShieldAlert aria-hidden size={16} /> {highPriorityCount} إجراء عالي الأولوية
-                </span>
-              )}
-              <Button variant="headerGhost" onClick={refreshOperationalData} disabled={isRefreshing}>
-                <RefreshCw aria-hidden size={16} className={isRefreshing ? "animate-spin" : ""} />
-                تحديث الآن
-              </Button>
-            </div>
-            {setupChecking ? (
-              <p className="flex items-center gap-2 text-[11px] text-amber-200" data-testid="dashboard-setup-checking">
-                <span className="size-2 animate-pulse rounded-full bg-amber-300" /> جارٍ التحقق من جاهزية المدرسة
-              </p>
-            ) : setupIncomplete ? (
-              <p className="flex items-center gap-2 text-[11px] text-amber-200" data-testid="dashboard-setup-status">
-                <span className="size-2 rounded-full bg-amber-300" /> الإعداد غير مكتمل — التشغيل متوقف حتى اكتمال الخطوات
-              </p>
-            ) : setupFailed ? (
-              <p className="flex items-center gap-2 text-[11px] text-red-200" data-testid="dashboard-setup-failed-status">
-                <span className="size-2 rounded-full bg-red-300" /> حالة الجاهزية غير مؤكدة — التشغيل مخفي احترازيًا
-              </p>
-            ) : (
-              <p className="flex items-center gap-2 text-[11px] text-slate-400" data-testid="dashboard-last-updated">
-                <span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-40" /><span className="relative inline-flex size-2 rounded-full bg-emerald-400" /></span>
-                تحديث تلقائي كل 5 ثوانٍ
-                {lastUpdatedAt > 0 && ` · آخر تحديث ${new Date(lastUpdatedAt).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}`}
-              </p>
-            )}
+          <div className="deputy-header-refresh">
+            <Button variant="headerGhost" onClick={refreshOperationalData} disabled={isRefreshing}>
+              <RefreshCw aria-hidden size={16} className={isRefreshing ? "motion-safe:animate-spin" : ""} /> تحديث الآن
+            </Button>
+            {todayQuery.isError
+              ? <p className="text-xs text-amber-100">تعذر تحديث الحضور</p>
+              : headerStatus}
           </div>
         )}
-      >
-        {canManageCalendar && setupReady && (
-          <nav aria-label="إجراءات سريعة" className="relative flex flex-wrap gap-2">
-            <QuickLink to="/attendance/monitoring" icon={Activity}>متابعة التحضير</QuickLink>
-            <QuickLink to="/staff" icon={UsersRound}>فريق المدرسة</QuickLink>
-            <QuickLink to="/settings" icon={Settings}>إعدادات المدرسة</QuickLink>
-          </nav>
-        )}
-      </PageHeader>
+      />}
 
       {setupChecking && (
         <div className="grid min-h-40 place-items-center rounded-3xl border border-slate-200 bg-white shadow-sm" data-testid="setup-readiness-loading">
@@ -307,41 +314,80 @@ export function DashboardPage() {
                   إعداد العام الدراسي
                 </Link>
               )}
+              {!canManageCalendar && <Link to="/academic-calendar" className="mt-3 inline-flex min-h-11 items-center font-bold text-amber-900 underline underline-offset-4">فتح التقويم الدراسي</Link>}
             </div>
           </div>
         </section>
       ) : setupIncomplete || setupChecking || setupFailed ? null : (
         <>
-          {!canManageCalendar && (
-            <RoleWorkspace
-              isManager={false}
-              schoolType={schoolType}
-              today={liveToday}
-              attention={attentionQuery.data}
-              isLiveLoading={todayQuery.isPending || attentionQuery.isPending}
-            />
+          {canManageCalendar ? (
+            <>
+              <div className="manager-dashboard-grid" data-testid="manager-operational-layout">
+                <div className="manager-dashboard-daily">
+                  {todayQuery.isError && (
+                    <div className="manager-dashboard-card p-4">
+                      {liveToday ? <p role="status" className="text-sm font-bold text-amber-900">تعذر تحديث الحضور. تُعرض آخر بيانات متاحة.</p> : <ErrorState error={todayQuery.error} />}
+                      <Button className="mt-3" size="sm" variant="secondary" onClick={() => void todayQuery.refetch()} disabled={todayQuery.isFetching}>
+                        إعادة محاولة تحديث الحضور
+                      </Button>
+                    </div>
+                  )}
+                  {liveToday ? (
+                    <SchoolTodayStatusCard data={liveToday} schoolType={schoolType} isManager />
+                  ) : todayQuery.isPending && (
+                    <div className="manager-dashboard-card grid min-h-48 place-items-center"><Spinner label="جارٍ تحميل ملخص الحضور..." /></div>
+                  )}
+                </div>
+                <div id="manager-dashboard-priorities" className="manager-dashboard-priorities"><AttentionSection query={attentionQuery} schoolType={schoolType} compact /></div>
+                {liveToday && <div className="manager-dashboard-operating"><TodayCard data={liveToday} /></div>}
+              </div>
+              <details className="manager-dashboard-disclosure group" onToggle={(event) => setPreparationOpen(event.currentTarget.open)}>
+                <summary>
+                  <span className="manager-dashboard-disclosure-icon"><ClipboardCheck aria-hidden size={21} /></span>
+                  <span className="min-w-0"><strong>تحضير الحصص اليوم</strong><small>الاعتماد والفصول غير المكتملة لكل حصة.</small></span>
+                  <ChevronDown aria-hidden size={19} className="manager-dashboard-disclosure-chevron" />
+                </summary>
+                {preparationOpen && <PreparationTodayCard schoolId={activeSchoolId} embedded />}
+              </details>
+            </>
+          ) : (
+            <>
+              <div className="deputy-operational-grid">
+                <AttentionSection query={attentionQuery} schoolType={schoolType} compact deputy />
+                <DeputyWorkspace
+                  schoolType={schoolType}
+                  today={liveToday}
+                  loading={todayQuery.isPending}
+                  refreshing={todayQuery.isFetching}
+                  error={todayQuery.error}
+                  onRetry={() => void todayQuery.refetch()}
+                />
+              </div>
+              {liveToday && <SchoolTodayStatusCard data={liveToday} schoolType={schoolType} />}
+              <details className="deputy-disclosure group" onToggle={(event) => setPreparationOpen(event.currentTarget.open)}>
+                <summary>
+                  <span className="deputy-icon"><ClipboardCheck aria-hidden size={21} /></span>
+                  <span><strong>تحضير الحصص اليوم</strong><small>التحاضير المعتمدة والفصول غير المكتملة لكل حصة.</small></span>
+                  <ChevronDown aria-hidden size={19} className="deputy-disclosure-chevron" />
+                </summary>
+                {preparationOpen && <PreparationTodayCard schoolId={activeSchoolId} embedded />}
+              </details>
+            </>
           )}
 
-          {liveToday ? (
-            <>
-              <PreparationTodayCard schoolId={activeSchoolId} />
-              <SchoolTodayStatusCard data={liveToday} schoolType={schoolType} showPreparation={!canManageCalendar} />
-              {canManageCalendar && <TodayCard data={liveToday} />}
-            </>
-          ) : todayQuery.isPending ? (
-            <div className="grid min-h-48 place-items-center rounded-3xl border border-slate-200 bg-white"><Spinner label="جارٍ تحميل التشغيل المباشر..." /></div>
-          ) : null}
-
-          <AttentionSection query={attentionQuery} schoolType={schoolType} compact />
-
-          {analyticsEnabled && <details className="group overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm" data-testid="manager-analytics">
+          {operationalEnabled && <details className={canManageCalendar ? "manager-dashboard-disclosure manager-dashboard-analytics group" : "deputy-disclosure group"} data-testid="manager-analytics" onToggle={(event) => setAnalyticsOpen(event.currentTarget.open)}>
           <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-5 transition hover:bg-slate-50 sm:p-6">
             <span className="flex items-start gap-3">
               <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-violet-50 text-violet-700"><BarChart3 aria-hidden size={21} /></span>
               <span><strong className="block text-lg font-black text-slate-900">التحليلات والتقارير</strong><span className="mt-1 block text-xs leading-5 text-slate-500">الفترات والمقارنات واتجاه الغياب وترتيب الفصول.</span></span>
             </span>
-            <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-600">عرض التفاصيل <ChevronDown aria-hidden size={18} className="transition-transform group-open:rotate-180" /></span>
+            <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-600">
+              <span className="group-open:hidden">عرض التفاصيل</span>
+              <span className="hidden group-open:inline">طيّ التفاصيل</span>
+              <ChevronDown aria-hidden size={18} className="shrink-0 transition-transform group-open:rotate-180" />
+            </span>
           </summary>
+          {analyticsVisible && (
           <div className="space-y-5 border-t border-slate-100 bg-slate-50/40 p-4 sm:p-5">
           <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -379,6 +425,7 @@ export function DashboardPage() {
             </div>
           </section>
 
+          {invalidRange ? <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-900" role="status">حدد تاريخَي البداية والنهاية، على أن يكون تاريخ النهاية بعد البداية أو مساويًا لها.</p> : <>
           {overviewQuery.isPending && <div className="grid min-h-40 place-items-center rounded-2xl border border-slate-200 bg-white"><Spinner label="جارٍ تحميل مؤشرات المدرسة..." /></div>}
           {overviewQuery.isError && <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><ErrorState error={overviewQuery.error} /></section>}
           {overviewQuery.isSuccess && <OverviewBody data={overviewQuery.data} schoolType={schoolType} />}
@@ -396,7 +443,9 @@ export function DashboardPage() {
             {sectionsQuery.isError && <div className="p-5"><ErrorState error={sectionsQuery.error} /></div>}
             {sectionsQuery.isSuccess && <SectionsTable data={sectionsQuery.data} schoolType={schoolType} />}
           </section>
+          </>}
           </div>
+          )}
           </details>}
         </>
       )}
@@ -541,24 +590,21 @@ function SchoolSetupProgress({ data }: { data: SetupReadinessResponse }) {
 
   return (
     <section
-      className="overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-sm"
+      className="manager-dashboard-card overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-sm"
       aria-labelledby="school-setup-progress-title"
       data-testid="school-setup-progress"
     >
-      <div className="bg-gradient-to-l from-amber-50 via-white to-white p-5 sm:p-6">
+      <div className="manager-dashboard-setup-heading p-5 sm:p-6">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
           <div className="flex items-start gap-3">
             <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-amber-100 text-amber-800">
               <AlertTriangle aria-hidden size={21} />
             </span>
             <div>
-              <p className="text-xs font-black text-amber-800">البدء لأول مرة</p>
-              <h2 id="school-setup-progress-title" className="mt-1 text-lg font-black text-amber-950">
+              <h2 id="school-setup-progress-title" className="text-lg font-black text-slate-900">
                 إعداد المدرسة غير مكتمل
               </h2>
-              <p className="mt-1 max-w-3xl text-sm leading-6 text-amber-900">
-                أكمل الخطوات التالية حتى تعرض لوحة التشغيل حالة فعلية للمدرسة. لن نعرض مؤشرات استقرار أو حصصًا متوقعة قبل الجاهزية.
-              </p>
+              <p className="mt-1 text-sm leading-6 text-slate-600">أكمل المتطلبات المتبقية لتظهر لوحة الحضور والمتابعة اليومية.</p>
             </div>
           </div>
           <p className="shrink-0 rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm font-black text-amber-950" data-testid="setup-progress-count">
@@ -578,7 +624,7 @@ function SchoolSetupProgress({ data }: { data: SetupReadinessResponse }) {
         </div>
       </div>
 
-      <ol className="grid gap-3 border-t border-amber-100 bg-amber-50/35 p-4 sm:p-5 lg:grid-cols-2">
+      <ol className="manager-dashboard-setup-steps grid gap-3 border-t border-slate-100 p-4 sm:p-5 lg:grid-cols-2">
         {data.steps.map((step, index) => (
           <SetupProgressStep key={step.key} step={step} index={index + 1} />
         ))}
@@ -608,7 +654,7 @@ function SetupProgressStep({ step, index }: { step: SetupReadinessStep; index: n
 
   return (
     <li
-      className={`rounded-2xl border bg-white p-4 ${step.complete ? "border-emerald-200" : "border-amber-200"}`}
+      className={`rounded-2xl border p-4 ${step.complete ? "border-emerald-200 bg-emerald-50/35" : step.actionable ? "border-amber-200 bg-amber-50/30" : "border-slate-200 bg-white"}`}
       data-testid={`setup-step-${step.key}`}
       data-complete={step.complete ? "true" : "false"}
     >
@@ -633,7 +679,7 @@ function SetupProgressStep({ step, index }: { step: SetupReadinessStep; index: n
           {!step.complete && step.actionable && step.href ? (
             <Link
               to={step.href}
-              className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-xl bg-amber-900 px-3.5 py-2 text-sm font-bold text-white transition hover:bg-amber-950"
+              className="manager-dashboard-setup-link mt-3 inline-flex min-h-11 items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold transition"
             >
               {actionLabel} <ArrowLeft aria-hidden size={15} />
             </Link>
@@ -648,115 +694,6 @@ function SetupProgressStep({ step, index }: { step: SetupReadinessStep; index: n
         </div>
       </div>
     </li>
-  );
-}
-
-function QuickLink({ to, icon: Icon, children }: { to: string; icon: LucideIcon; children: React.ReactNode }) {
-  return (
-    <Link to={to} className="inline-flex items-center gap-2 rounded-xl bg-white/7 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/10 transition hover:bg-white/12 hover:text-white">
-      <Icon aria-hidden size={15} />{children}<ArrowLeft aria-hidden size={13} className="opacity-60" />
-    </Link>
-  );
-}
-
-/**
- * لا نعرض «لوحة واحدة للجميع»: الوكيل يبدأ بتشغيل اليوم، بينما المدير يبدأ
- * بالإشراف على الحالة والفريق. الأرقام الآنية مصدرها نقاط API القائمة فقط.
- */
-function RoleWorkspace({
-  isManager,
-  schoolType,
-  today,
-  attention,
-  isLiveLoading,
-}: {
-  isManager: boolean;
-  schoolType: SchoolType;
-  today?: TodayOperations;
-  attention?: import("@/features/dashboard/api").AttentionResponse;
-  isLiveLoading: boolean;
-}) {
-  const overdue = actionableOverdue(today?.summary);
-  const submitted = today?.summary?.submitted ?? 0;
-  const totalSections = today?.summary?.total ?? 0;
-  const highPriority = attention?.items.filter((item) => item.priority === "HIGH").length ?? 0;
-  const hasAction = overdue > 0 || highPriority > 0;
-  const title = isManager
-    ? `مساحة ${schoolType === "GIRLS" ? "المديرة" : "المدير"}`
-    : `محطة عمل ${schoolType === "GIRLS" ? "الوكيلة" : "الوكيل"}`;
-  const description = isManager
-    ? "نظرة إشرافية تجمع التشغيل الفوري مع قرارات إدارة المدرسة."
-    : "ابدأ من المهام التي تحفظ انسيابية اليوم الدراسي وتمنع التأخير.";
-  const focus = isManager
-    ? hasAction
-      ? "يوجد ما يحتاج قرارًا أو متابعة"
-      : "وضع المدرسة مستقر الآن"
-    : overdue > 0
-      ? "التحضير يحتاج تدخلاً الآن"
-      : today?.has_active_period
-        ? "متابعة التحضير أثناء الحصة"
-        : "استعداد للمتابعة التالية";
-  const metric = isManager
-    ? { value: highPriority, label: "أولوية عالية" }
-    : today?.has_active_period
-      ? { value: `${submitted}/${totalSections}`, label: "فصول تم اعتمادها" }
-      : { value: attention?.total ?? 0, label: "مهام مفتوحة" };
-  const primary = isManager
-    ? { to: "/attendance/monitoring", label: hasAction ? "فتح التشغيل والمتابعة" : "مراجعة التشغيل اليومي", icon: Activity }
-    : { to: "/attendance/monitoring", label: overdue > 0 ? "معالجة التحضير المتأخر" : "فتح متابعة التحضير", icon: Activity };
-  const secondary = isManager
-    ? { to: "/staff", label: "إدارة فريق المدرسة", icon: UsersRound }
-    : { to: "/excuses", label: "مراجعة الأعذار", icon: FileCheck2 };
-  const PrimaryIcon = primary.icon;
-  const SecondaryIcon = secondary.icon;
-
-  return (
-    <section
-      className="relative overflow-hidden rounded-3xl border border-teal-100 bg-gradient-to-l from-teal-50 via-white to-white p-5 shadow-sm sm:p-6"
-      aria-live="polite"
-      data-testid="role-workspace"
-      data-role={isManager ? "SCHOOL_MANAGER" : "VICE_PRINCIPAL"}
-    >
-      <div aria-hidden className="absolute -left-10 -bottom-16 size-48 rounded-full bg-teal-200/35 blur-3xl" />
-      <div className="relative grid gap-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-        <div className="flex min-w-0 items-start gap-4">
-          <span className={`grid size-12 shrink-0 place-items-center rounded-2xl ${isManager ? "bg-slate-900 text-teal-200" : "bg-teal-700 text-white"}`}>
-            {isManager ? <ShieldAlert aria-hidden size={23} /> : <Activity aria-hidden size={23} />}
-          </span>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs font-black text-teal-800">{title}</p>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
-                <span className={`size-1.5 rounded-full ${isLiveLoading ? "bg-amber-400" : "bg-emerald-500"}`} />
-                {isLiveLoading ? "جارٍ تحديث الحالة" : "حالة مباشرة"}
-              </span>
-            </div>
-            <h2 className="mt-1.5 text-lg font-black text-slate-900">{focus}</h2>
-            <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{description}</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          {isManager && (
-            <div className={`min-w-32 rounded-2xl border px-4 py-3 ${hasAction ? "border-amber-200 bg-amber-50" : "border-emerald-200 bg-emerald-50"}`} data-testid="role-workspace-metric">
-              <p className={`text-2xl font-black tabular-nums ${hasAction ? "text-amber-900" : "text-emerald-800"}`}>{metric.value}</p>
-              <p className="mt-1 text-[11px] font-bold text-slate-600">{metric.label}</p>
-            </div>
-          )}
-          <Link to={primary.to} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:-translate-y-0.5 hover:bg-slate-800">
-            <PrimaryIcon aria-hidden size={16} /> {primary.label}
-          </Link>
-          <Link to={secondary.to} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:border-teal-300 hover:text-teal-800">
-            <SecondaryIcon aria-hidden size={16} /> {secondary.label}
-          </Link>
-          {!isManager && (
-            <Link to="/student-leaves" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:border-teal-300 hover:text-teal-800">
-              <DoorOpen aria-hidden size={16} /> استئذان {studentLabel(schoolType)}
-            </Link>
-          )}
-        </div>
-      </div>
-    </section>
   );
 }
 
@@ -782,7 +719,7 @@ function TodayCard({ data: today }: { data: TodayOperations }) {
 
   return (
     <section
-      className={`overflow-hidden rounded-3xl border p-5 shadow-sm sm:p-6 ${presentation.shell}`}
+      className={`manager-dashboard-card manager-dashboard-live overflow-hidden rounded-3xl border p-5 shadow-sm sm:p-6 ${presentation.shell}`}
       data-testid="today-card"
       data-state={state}
       id="live-operations"
@@ -795,7 +732,7 @@ function TodayCard({ data: today }: { data: TodayOperations }) {
               <h2 className="text-lg font-black text-slate-900">التشغيل المباشر</h2>
               <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ring-1 ${presentation.badge}`}>{presentation.label}</span>
             </div>
-            <p className="mt-2 text-sm font-bold leading-6 text-slate-800">
+            <p className="mt-2 text-sm font-bold leading-6 text-slate-800" data-testid={!today.has_active_period ? "no-active-period" : undefined}>
               {today.headline ?? (!today.has_active_period ? "لا توجد حصة جارية الآن." : `${today.period?.name ?? "الحصة الحالية"} قيد التشغيل.`)}
             </p>
             <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500"><Clock3 aria-hidden size={13} />{today.date} · <span dir="ltr">{formatSchoolTime(today.school_time)}</span></p>
@@ -805,15 +742,13 @@ function TodayCard({ data: today }: { data: TodayOperations }) {
           عرض تفاصيل الفصول <ArrowLeft aria-hidden size={15} />
         </Link>
       </div>
-      {!today.has_active_period ? (
-        <p className="mt-5 rounded-2xl border border-slate-200 bg-white/70 p-4 text-sm text-slate-600" data-testid="no-active-period">لا توجد حصة جارية الآن. ستتحول البطاقة تلقائيًا عند بداية الحصة التالية.</p>
-      ) : summary && (
+      {today.has_active_period && summary && (
         <div className="mt-5" data-testid="monitoring-summary-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-bold text-slate-800" data-testid="active-period">{today.period?.name} <span dir="ltr" className="font-medium text-slate-500">{today.period?.start_time}–{today.period?.end_time}</span></p>
             <p className="text-xs font-bold text-slate-600" data-testid="submission-pct">نسبة الاعتماد: {today.submission_completion_pct ?? 0}%</p>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-slate-200"><div className={`h-full rounded-full transition-all duration-500 ${openOverdue > 0 ? "bg-red-500" : "bg-emerald-500"}`} style={{ width: `${Math.min(100, today.submission_completion_pct ?? 0)}%` }} /></div>
+          <progress aria-label="نسبة اعتماد تحضير الفصول" max={100} value={today.submission_completion_pct ?? 0} className={`block h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 ${openOverdue > 0 ? "[&::-webkit-progress-value]:bg-amber-600 [&::-moz-progress-bar]:bg-amber-600" : "[&::-webkit-progress-value]:bg-teal-700 [&::-moz-progress-bar]:bg-teal-700"}`} />
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="monitoring-summary-line">
             <p className="sr-only">{summary.total} فصلًا: {summary.submitted} مكتمل، {summary.in_progress} قيد التحضير، {summary.not_started} لم يبدأ، {openOverdue} يحتاج متابعة الآن.</p>
             <LiveMetric label="إجمالي الفصول" value={summary.total} tone="slate" />
@@ -828,53 +763,54 @@ function TodayCard({ data: today }: { data: TodayOperations }) {
   );
 }
 
-function SchoolTodayStatusCard({ data: today, schoolType, showPreparation }: { data: TodayOperations; schoolType: SchoolType; showPreparation: boolean }) {
+function SchoolTodayStatusCard({ data: today, schoolType, isManager = false }: {
+  data: TodayOperations;
+  schoolType: SchoolType;
+  isManager?: boolean;
+}) {
   const daily = today.daily_attendance;
   const awaitingPreparation = daily?.awaiting_preparation_students ?? daily?.unrecorded_students ?? 0;
   const missingSummary = daily?.missing_summary_students ?? 0;
   const excluded = daily?.excluded_students ?? 0;
   const inactiveAssignments = daily?.inactive_assignment_students ?? 0;
   const live = today.live_attendance?.status === "AVAILABLE" ? today.live_attendance : undefined;
-  const summary = today.summary;
-  const openOverdue = actionableOverdue(summary);
   const periodLabel = today.period?.name ?? "لا توجد حصة جارية";
   const studentWord = studentLabel(schoolType);
 
   return (
-    <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm" data-testid="school-today-status-card" aria-live="polite">
-      <div className="flex flex-col justify-between gap-4 border-b border-slate-100 bg-gradient-to-l from-blue-50 via-white to-white p-5 sm:flex-row sm:items-start sm:p-6">
+    <section className="manager-dashboard-card overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm" data-testid="school-today-status-card">
+      <div className="manager-dashboard-section-heading flex flex-col justify-between gap-4 border-b border-slate-100 bg-gradient-to-l from-blue-50 via-white to-white p-5 sm:flex-row sm:items-start sm:p-6">
         <div className="flex items-start gap-3">
-          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-blue-100 text-blue-800"><UsersRound aria-hidden size={21} /></span>
+          <span className="manager-dashboard-section-icon grid size-11 shrink-0 place-items-center rounded-2xl bg-blue-100 text-blue-800"><UsersRound aria-hidden size={21} /></span>
           <div>
-            <h2 className="text-lg font-black text-slate-900">حالة المدرسة حتى الآن</h2>
-            <p className="mt-1 text-sm leading-6 text-slate-600">الأرقام من التحاضير المعتمدة فقط؛ حضور واحد في أي حصة يجعل الطالب حاضرًا.</p>
+            <h2 className="text-lg font-bold text-slate-900">ملخص الحضور اليوم</h2>
+            <p className="mt-1 text-sm leading-6 text-slate-600">{schoolType === "GIRLS"
+              ? "الأرقام من التحاضير المعتمدة. حضور واحد في أي حصة يجعل الطالبة حاضرة."
+              : "الأرقام من التحاضير المعتمدة. حضور واحد في أي حصة يجعل الطالب حاضرًا."}</p>
           </div>
         </div>
-        <Link to="/attendance/monitoring" className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-slate-800">
-          عرض تفاصيل الفصول <ArrowLeft aria-hidden size={15} />
-        </Link>
       </div>
 
-      <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4 sm:p-5" data-testid="vice-day-summary">
-        <SchoolDayMetric testId="school-daily-present" label="حاضر اليوم" value={daily?.present_students ?? 0} detail={`يشمل كل ${studentWord} حضر في تحضير معتمد ولو غاب في حصة أخرى`} tone="green" />
-        <SchoolDayMetric testId="school-daily-absent" label="غائب اليوم" value={daily?.absent_students ?? 0} detail="غاب في جميع التحاضير المعتمدة، بلا شرط لعدد الحصص" tone="red" />
-        <SchoolDayMetric testId="school-partial-absence" label="غياب جزئي" value={daily?.partial_absence_students ?? 0} detail="محسوب ضمن الحاضرين مع حفظ غياب الحصة" tone="amber" />
+      <div className="manager-dashboard-metrics grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4 sm:p-5" data-testid="vice-day-summary">
+        <SchoolDayMetric testId="school-daily-present" label="حاضر اليوم" value={daily?.present_students ?? "—"} detail={`يشمل كل ${studentWord} حضر في تحضير معتمد`} tone="green" />
+        <SchoolDayMetric testId="school-daily-absent" label="غائب اليوم" value={daily?.absent_students ?? "—"} detail="غياب في كل التحاضير المعتمدة" tone="red" />
+        {!isManager && <SchoolDayMetric testId="school-partial-absence" label="غياب جزئي" value={daily?.partial_absence_students ?? "—"} detail="يُحسب ضمن الحضور اليومي" tone="amber" />}
         <SchoolDayMetric testId="school-current-leave" label="مستأذن الآن" value={live?.leave_students ?? "—"} detail="قد يكون ضمن الحضور اليومي إذا حضر قبل خروجه" tone="blue" />
       </div>
 
-      <div className="space-y-2 border-t border-slate-100 bg-slate-50/70 px-4 py-4 text-xs leading-5 text-slate-700 sm:px-5">
+      {isManager && today.daily_preparation && <SectionsWithoutPreparation date={today.date} preparation={today.daily_preparation} />}
+
+      <div className="manager-dashboard-coverage space-y-2 border-t border-slate-100 bg-slate-50/70 px-4 py-4 text-xs leading-5 text-slate-700 sm:px-5">
+        {!daily && <p className="font-bold text-slate-600">ملخص الحضور اليومي غير متاح.</p>}
         {live ? (
           <p data-testid="school-current-period-line">
             <strong>{periodLabel} الآن:</strong> {live.present_students} حاضرًا · {live.absent_students} غائبًا عن الحصة · {live.leave_students} مستأذنًا.
             {live.pending_students > 0 ? ` التغطية ${live.covered_students} من ${live.total_students}؛ بانتظار تحضير ${live.pending_sections} فصل.` : ""}
           </p>
+        ) : today.has_active_period ? (
+          <p><strong>{periodLabel}:</strong> بيانات حضور الحصة اللحظية غير متاحة.</p>
         ) : (
           <p data-testid="school-no-active-period"><strong>لا توجد حصة جارية الآن.</strong> يبقى «حضر اليوم» محفوظًا ولا يُصفّر بانتقال الوقت.</p>
-        )}
-        {showPreparation && summary && (
-          <div data-testid="monitoring-summary-card">
-            <p data-testid="monitoring-summary-line"><strong>اعتماد التحضير:</strong> {summary.submitted} من {summary.total} فصلًا · {summary.in_progress} قيد التحضير · {openOverdue} يحتاج متابعة الآن.</p>
-          </div>
         )}
         {daily && (
           <div className="space-y-1" data-testid="school-coverage-line">
@@ -897,7 +833,7 @@ function SchoolTodayStatusCard({ data: today, schoolType, showPreparation }: { d
               </p>
             )}
             {(excluded > 0 || daily.unrecorded_students > 0) && (
-              <Link to="/attendance/analytics?tab=daily&status=UNDETERMINED" className="inline-flex min-h-11 items-center rounded-lg font-bold text-blue-800 underline underline-offset-2" data-testid="school-unrecorded-link">
+              <Link to={`/attendance/analytics?tab=daily&status=UNDETERMINED&date=${today.date}`} className="inline-flex min-h-11 items-center rounded-lg font-bold text-blue-800 underline underline-offset-2" data-testid="school-unrecorded-link">
                 عرض الطلاب وأسباب عدم التصنيف
               </Link>
             )}
@@ -905,6 +841,47 @@ function SchoolTodayStatusCard({ data: today, schoolType, showPreparation }: { d
           </div>
         )}
       </div>
+    </section>
+  );
+}
+
+function SectionsWithoutPreparation({ date, preparation }: {
+  date: string;
+  preparation: NonNullable<TodayOperations["daily_preparation"]>;
+}) {
+  const sections = preparation.sections_without_records;
+  const messages = {
+    AVAILABLE: "لا توجد فصول بلا سجل تحضير اليوم.",
+    BEFORE_FIRST_PERIOD: "تظهر القائمة عند بدء أول حصة تحضير.",
+    NO_SCHEDULE: "لا توجد حصص تحضير مجدولة اليوم.",
+  };
+  return (
+    <section className="border-t border-slate-100 px-4 py-3.5 sm:px-5" aria-labelledby="daily-preparation-title">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h3 id="daily-preparation-title" className="text-sm font-bold text-slate-900">الفصول بلا سجل تحضير اليوم</h3>
+        {preparation.status === "AVAILABLE" && (
+          <span className={`rounded-lg px-2.5 py-1 text-xs font-bold tabular-nums ${sections.length ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-800"}`}
+            aria-label={`عدد الفصول ${sections.length}`}>
+            {sections.length.toLocaleString("ar-SA")}
+          </span>
+        )}
+      </div>
+      {sections.length > 0 ? (
+        <ul className="mt-2 grid max-h-40 gap-1.5 overflow-y-auto overscroll-contain sm:grid-cols-2"
+          aria-label="الفصول التي لم يبدأ تحضيرها اليوم" tabIndex={sections.length > 3 ? 0 : undefined}>
+          {sections.map((section) => (
+            <li key={section.section_id}>
+              <Link
+                to={`/attendance/monitoring?date=${date}&section=${section.section_id}`}
+                className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-amber-100 bg-amber-50/60 px-2.5 py-1.5 text-xs font-bold leading-5 text-amber-950 transition hover:bg-amber-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-700"
+              >
+                <span className="min-w-0 break-words underline underline-offset-2">{sectionLabel(section.grade_name, section.section_name, section.department)}</span>
+                <ArrowLeft aria-hidden size={14} className="shrink-0" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="mt-1.5 text-xs leading-5 text-slate-600">{messages[preparation.status]}</p>}
     </section>
   );
 }
@@ -917,20 +894,12 @@ function SchoolDayMetric({ testId, label, value, detail, tone }: { testId: strin
     blue: "border-blue-200 bg-blue-50 text-blue-900",
   };
   return (
-    <div className={`rounded-2xl border p-4 ${tones[tone]}`} data-testid={testId}>
+    <div className={`manager-dashboard-metric rounded-2xl border p-4 ${tones[tone]}`} data-testid={testId} data-tone={tone}>
       <p className="text-3xl font-black tabular-nums">{value}</p>
       <p className="mt-1 text-sm font-black">{label}</p>
       <p className="mt-2 border-t border-current/10 pt-2 text-[11px] font-bold leading-5 opacity-75">{detail}</p>
     </div>
   );
-}
-
-function actionableOverdue(summary: TodayOperations["summary"] | undefined): number {
-  if (!summary) return 0;
-  if (summary.overdue_not_started !== undefined || summary.overdue_in_progress !== undefined) {
-    return (summary.overdue_not_started ?? 0) + (summary.overdue_in_progress ?? 0);
-  }
-  return summary.overdue_total;
 }
 
 function formatSchoolTime(value: string): string {
@@ -1012,6 +981,7 @@ const ATTENTION_GROUPS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: "warning_due", label: "إنذارات مستحقة", icon: BellRing },
   { key: "excuse_pending", label: "أعذار معلقة", icon: FileCheck2 },
   { key: "referral_unassigned", label: "إحالات تحتاج وكيلًا", icon: Send },
+  { key: "referral_assigned", label: "إحالات مسندة إليك", icon: Send },
   { key: "counseling", label: "متابعة إرشادية", icon: UsersRound },
 ];
 
@@ -1019,25 +989,30 @@ function AttentionSection({
   query,
   schoolType,
   compact = false,
+  deputy = false,
 }: {
   query: ReturnType<typeof useQuery<import("@/features/dashboard/api").AttentionResponse>>;
   schoolType: SchoolType;
   compact?: boolean;
+  deputy?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const groups = compact && query.data
     ? ATTENTION_GROUPS.filter(({ key }) => (query.data.counts[key] ?? 0) > 0)
     : ATTENTION_GROUPS;
-  const compactItems = query.data ? representativeAttentionItems(query.data.items, 5) : [];
+  const compactItems = query.data ? representativeAttentionItems(query.data.items, deputy ? 4 : 5) : [];
+  if (deputy) compactItems.sort((first, second) => Number(second.priority === "HIGH") - Number(first.priority === "HIGH"));
   const visibleItems = compact && !expanded ? compactItems : (query.data?.items ?? []);
   const hasHiddenItems = compact && query.data ? query.data.items.length > compactItems.length : false;
+  const viceScope = deputy ? query.data?.vice_scope : undefined;
 
   return (
     <section
-      className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
+      className="manager-dashboard-card manager-dashboard-attention overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
       data-testid="attention-section"
+      aria-busy={query.isPending}
     >
-      <div className={`border-b p-5 sm:p-6 ${query.data && query.data.total > 0 ? "border-red-100 bg-gradient-to-l from-red-50 to-white" : "border-emerald-100 bg-gradient-to-l from-emerald-50 to-white"}`}>
+      <div className={`manager-dashboard-attention-heading border-b p-5 sm:p-6 ${query.data && query.data.total > 0 ? "border-red-100 bg-gradient-to-l from-red-50 to-white" : "border-emerald-100 bg-gradient-to-l from-emerald-50 to-white"}`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <span className={`grid size-11 shrink-0 place-items-center rounded-2xl ${query.data && query.data.total > 0 ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700"}`}>
@@ -1046,15 +1021,24 @@ function AttentionSection({
             <div>
               <h2 className="text-lg font-black text-slate-900">{compact ? "ما يحتاج تدخلك" : "تنبيهات وإجراءات مطلوبة"}</h2>
               <p className="mt-1 text-xs leading-5 text-slate-500">
-                {compact
-                  ? `أعلى الحالات أولوية الآن في قائمة قصيرة؛ ليست تصنيفًا ${schoolType === "GIRLS" ? "للطالبات" : "للطلاب"}.`
+                {deputy
+                  ? "التحضير والمواظبة على مستوى المدرسة، والإحالات المسندة إليك."
+                  : compact
+                  ? "افتح المهمة مباشرة من القائمة."
                   : <>قائمة عمل إداري لحظية — ليست تصنيفًا {schoolType === "GIRLS" ? "للطالبات" : "للطلاب"} ولا تقييمًا لأحد، ولا يترتب عليها أي إجراء تلقائي.</>}
               </p>
+              {viceScope && (
+                <p className="mt-2 text-xs font-bold leading-5 text-teal-900" data-testid="deputy-referral-scope">
+                  {viceScope.grades + viceScope.sections > 0
+                    ? <>نطاق الإحالات الجديدة · <span className="whitespace-nowrap">الصفوف {viceScope.grades}</span> · <span className="whitespace-nowrap">الفصول المحددة {viceScope.sections}</span></>
+                    : "لا يوجد نطاق لتوجيه إحالات جديدة إليك. يُضبط النطاق من إدارة المدرسة."}
+                </p>
+              )}
             </div>
           </div>
           {query.isSuccess && (
             <span className={`rounded-full px-3 py-1.5 text-xs font-black ring-1 ${query.data.total > 0 ? "bg-red-100 text-red-800 ring-red-200" : "bg-emerald-100 text-emerald-800 ring-emerald-200"}`}>
-              {query.data.total > 0 ? `${query.data.total} تحتاج متابعة` : "الوضع مستقر"}
+              {query.data.total > 0 ? `${query.data.total} ${deputy ? "مهمة معروضة" : "تحتاج متابعة"}` : "الوضع مستقر"}
             </span>
           )}
         </div>
@@ -1065,13 +1049,14 @@ function AttentionSection({
         </div>
       )}
       {query.isError && (
-        <div className="p-4">
-          <ErrorState error={query.error} />
+        <div className="space-y-3 p-4">
+          {query.data ? <p role="status" className="text-sm font-bold text-amber-900">تعذر تحديث الأولويات. تُعرض آخر قائمة متاحة.</p> : <ErrorState error={query.error} />}
+          <Button variant="secondary" size="sm" onClick={() => void query.refetch()} disabled={query.isFetching}>إعادة تحميل الأولويات</Button>
         </div>
       )}
-      {query.isSuccess && (
+      {query.data && (
         <>
-          <div className={`grid grid-cols-2 gap-2 p-4 sm:p-5 ${compact ? "sm:grid-cols-3 lg:grid-cols-4" : "sm:grid-cols-3 lg:grid-cols-5"}`}>
+          {groups.length > 0 && <div className={`manager-dashboard-attention-counts grid grid-cols-2 gap-2 p-4 sm:p-5 ${compact ? "sm:grid-cols-3 lg:grid-cols-4" : "sm:grid-cols-3 lg:grid-cols-5"}`}>
             {groups.map(({ key, label, icon: Icon }) => {
               const count = query.data.counts[key] ?? 0;
               return (
@@ -1081,23 +1066,23 @@ function AttentionSection({
                 </div>
               );
             })}
-          </div>
-          {query.data.items.length === 0 ? (
-            <div className="px-5 pb-6 text-center" data-testid="attention-empty"><p className="text-sm font-bold text-emerald-800">لا يوجد ما يحتاج متابعة الآن.</p><p className="mt-1 text-xs text-slate-500">ستظهر هنا أي حالة تتطلب تدخلًا إداريًا.</p></div>
-          ) : (
-            <ul className="space-y-2 border-t border-slate-100 bg-slate-50/60 p-4 sm:p-5" data-testid="attention-items">
+          </div>}
+          {query.data.items.length === 0 && !query.isError ? (
+            <div className="manager-dashboard-attention-empty px-5 pb-6 text-center" data-testid="attention-empty"><p className="text-sm font-bold text-emerald-800">لا يوجد ما يحتاج متابعة الآن.</p></div>
+          ) : visibleItems.length > 0 ? (
+            <ul className="manager-dashboard-attention-list space-y-2 border-t border-slate-100 bg-slate-50/60 p-4 sm:p-5" data-testid="attention-items">
               {visibleItems.map((item) => (
-                <AttentionRow key={`${item.kind}-${item.entity_id}`} item={item} />
+                <AttentionRow key={`${item.kind}-${item.entity_id}-${item.target_url}`} item={item} />
               ))}
               {hasHiddenItems && (
                 <li className="pt-2 text-center">
-                  <button type="button" className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:border-teal-300 hover:text-teal-800" onClick={() => setExpanded((value) => !value)}>
+                  <button type="button" aria-expanded={expanded} className="min-h-11 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:border-teal-300 hover:text-teal-800" onClick={() => setExpanded((value) => !value)}>
                     {expanded ? "عرض القائمة المختصرة" : `عرض بقية المهام (${query.data.items.length - compactItems.length})`}
                   </button>
                 </li>
               )}
             </ul>
-          )}
+          ) : null}
         </>
       )}
     </section>
@@ -1129,24 +1114,32 @@ function AttentionRow({ item }: { item: AttentionItem }) {
     WARNING_DUE: { icon: BellRing, action: "مراجعة الإنذار" },
     EXCUSE_PENDING: { icon: FileCheck2, action: "مراجعة العذر" },
     REFERRAL_UNASSIGNED: { icon: Send, action: "تعيين وكيل" },
+    REFERRAL_ASSIGNED: { icon: Send, action: "فتح الإحالة" },
+    TEACHER_FOLLOW_UP_OVERDUE: { icon: UsersRound, action: "مراجعة طلب المتابعة" },
+    CASE_NO_RECENT_ACTIVITY: { icon: UsersRound, action: "فتح ملف الحالة" },
   };
   const meta = presentation[item.kind] ?? { icon: AlertTriangle, action: "فتح المتابعة" };
   const Icon = meta.icon;
   const high = item.priority === "HIGH";
+  const action = item.reason_code === "WARNING_RESTORED_AFTER_EXCUSE_CANCELLATION" ? "فتح استحقاق الطالب" : meta.action;
+  const text = item.kind === "WARNING_DUE"
+    ? item.display_text.replace(/\bLEVEL_[123]\b/g, (level) => LEVEL_LABELS[level as WarningLevel])
+    : item.display_text;
   return (
     <li
-      className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center ${high ? "border-red-200 bg-white shadow-sm shadow-red-100/40" : "border-amber-200 bg-white"}`}
+      className={`manager-dashboard-attention-item flex flex-col justify-between gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center ${high ? "border-red-200 bg-white shadow-sm shadow-red-100/40" : "border-amber-200 bg-white"}`}
       data-testid={`attention-item-${item.kind}-${item.entity_id}`}
+      data-priority={item.priority}
     >
       <div className="flex min-w-0 items-start gap-3">
         <span className={`grid size-9 shrink-0 place-items-center rounded-xl ${high ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}><Icon aria-hidden size={17} /></span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${high ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`} aria-label={high ? "أولوية عالية" : "أولوية عادية"}>{high ? "أولوية عالية" : "متابعة"}</span></div>
-          <p className="mt-1.5 text-sm font-bold leading-6 text-slate-800">{item.display_text}</p>
+          <p className="mt-1.5 text-sm font-bold leading-6 text-slate-800">{text}</p>
         </div>
       </div>
       <Link to={item.target_url} className={`inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ${high ? "bg-red-600 text-white hover:bg-red-700" : "bg-amber-100 text-amber-900 hover:bg-amber-200"}`}>
-        {meta.action} <ArrowLeft aria-hidden size={14} />
+        {action} <ArrowLeft aria-hidden size={14} />
       </Link>
     </li>
   );

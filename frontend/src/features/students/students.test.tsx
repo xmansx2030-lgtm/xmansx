@@ -50,8 +50,7 @@ describe("StudentsPage", () => {
     expect(screen.getByText("******5678")).toBeInTheDocument();
     expect(screen.queryByText("1012345678")).not.toBeInTheDocument();
     expect(screen.getByText(/الإجمالي: 2 طالبًا/)).toBeInTheDocument();
-    // زر الاستيراد للمدير
-    expect(screen.getByRole("button", { name: "استيراد" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "استيراد" })).toHaveAttribute("href", "/students/import");
     expect(screen.getByRole("button", { name: "إدخال يدوي" })).toBeInTheDocument();
   });
 
@@ -64,7 +63,7 @@ describe("StudentsPage", () => {
     });
     renderApp("/students");
     expect(await screen.findByText("أحمد محمد")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "استيراد" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "استيراد" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "إدخال يدوي" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "دمج السجلات المحددة" })).not.toBeInTheDocument();
   });
@@ -352,7 +351,7 @@ describe("ImportWizard", () => {
     expect(result).toHaveTextContent("تغييرات فصول: 1");
     expect(
       screen.getByRole("link", { name: "مراجعة السجلات غير المطابقة" }),
-    ).toHaveAttribute("href", "/students/inactive?filter=missing");
+    ).toHaveAttribute("href", "/students/inactive?filter=missing&import_job_id=5");
     expect(processed && committed).toBe(true);
   });
 
@@ -456,7 +455,7 @@ describe("ImportWizard", () => {
     });
     expect(screen.getByRole("button", { name: "عالج الحالات أولًا" })).toBeDisabled();
 
-    await user.click(screen.getByRole("button", { name: "معالجة الصف 23" }));
+    await user.click(screen.getByRole("button", { name: "تصحيح الصف 23" }));
     await user.type(screen.getByLabelText("رقم الطالب الصحيح"), "1012-345-678");
     await user.click(screen.getByRole("button", { name: "حفظ وإعادة الفحص" }));
 

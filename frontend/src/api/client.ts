@@ -6,7 +6,7 @@
  * - يقرأ X-Request-ID من الاستجابة لعرضه عند الأخطاء الداخلية.
  */
 
-const API_BASE_URL: string = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
+export const API_BASE_URL: string = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 export interface ApiErrorBody {

@@ -1,7 +1,7 @@
 """استعلامات قوائم الطلاب — بلا N+1، والبحث بالهوية عبر HMAC حصرًا."""
 
 from django.core.exceptions import ValidationError
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 
 from common.security.identifiers import national_id_lookup_hash, normalize_student_identifier
 from students.models import EnrollmentStatus, Student, StudentEnrollment
@@ -15,7 +15,9 @@ def students_queryset(*, school, academic_year=None, search: str = "",
     if status:
         queryset = queryset.filter(status=status)
     if search:
-        queryset = queryset.filter(full_name__icontains=search)
+        queryset = queryset.filter(
+            Q(full_name__icontains=search) | Q(student_number__icontains=search)
+        )
     if national_id:
         # بحث دقيق عبر HMAC — لا contains على قيمة مشفرة
         try:
@@ -45,5 +47,5 @@ def students_queryset(*, school, academic_year=None, search: str = "",
         .prefetch_related(
             Prefetch("enrollments", queryset=active_enrollments, to_attr="active_enrollments")
         )
-        .order_by("full_name")
+        .order_by("full_name", "id")
     )

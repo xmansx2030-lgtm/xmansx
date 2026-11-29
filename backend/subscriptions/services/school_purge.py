@@ -2,8 +2,7 @@
 
 الحذف يشمل كل نموذج يحمل مرجعًا مباشرًا للمدرسة، بترتيب التبعيات، ثم المدرسة
 نفسها. تُجمع مفاتيح الملفات قبل حذف قاعدة البيانات وتُحذف من التخزين بعد نجاح
-المعاملة. حساب المستخدم العالمي لا يُحذف إذا كان مرتبطًا بمدرسة أخرى أو كان
-حساب إدارة منصة.
+المعاملة. تُحفظ حسابات المنصة والحسابات التي تعتمد عليها عضويات أو سجلات باقية.
 """
 
 import logging
@@ -20,6 +19,7 @@ from common.errors import ApiError
 from memberships.models import SchoolMembership
 from platform_team.access import PlatformCapability, has_platform_capability
 from schools.models import School
+from students.models import Student
 
 logger = logging.getLogger("xmansx.school_purge")
 
@@ -129,6 +129,38 @@ def _delete_school_audit_logs(school_id: int):
                 )
 
 
+def _delete_orphaned_accounts(member_user_ids: list[int]) -> int:
+    if not member_user_ids:
+        return 0
+
+    User = get_user_model()
+    orphan_users = User.objects.filter(
+        pk__in=member_user_ids,
+        memberships__isnull=True,
+        is_superuser=False,
+        is_staff=False,
+        platform_staff_membership__isnull=True,
+    )
+    # Global login events and audit events from surviving schools are append-only.
+    # Deleting their actor requires an UPDATE that the database correctly disallows.
+    orphan_users = orphan_users.filter(
+        ~models.Exists(AuditLog.objects.filter(actor_id=models.OuterRef("pk")))
+    )
+    for relation in User._meta.get_fields(include_hidden=True):
+        if not (relation.auto_created and (relation.one_to_many or relation.one_to_one)):
+            continue
+        if relation.on_delete not in (models.PROTECT, models.RESTRICT):
+            continue
+        field = relation.field
+        references = relation.related_model._base_manager.filter(
+            **{field.attname: models.OuterRef(field.target_field.attname)}
+        )
+        orphan_users = orphan_users.filter(~models.Exists(references))
+
+    _, counts = orphan_users.delete()
+    return counts.get(User._meta.label, 0)
+
+
 def permanently_delete_school(*, school_id: int, confirmation_name: str, actor, request=None):
     """يحذف المدرسة وبياناتها، ويعيد ملخصًا صريحًا لنتيجة التخزين."""
     if not has_platform_capability(actor, PlatformCapability.SCHOOLS_MANAGE):
@@ -140,12 +172,11 @@ def permanently_delete_school(*, school_id: int, confirmation_name: str, actor, 
     scoped_models = school_scoped_models_in_delete_order()
     storage_objects: list[tuple[object, str]] = []
     database_records_deleted = 0
-    deleted_user_accounts = 0
 
     try:
         with transaction.atomic():
             school = School.objects.select_for_update().get(id=school_id)
-            if confirmation_name.strip() != school.name:
+            if confirmation_name.strip() != school.name.strip():
                 raise ApiError(
                     "SCHOOL_DELETE_CONFIRMATION_MISMATCH",
                     "اسم المدرسة المدخل لا يطابق اسم المدرسة.",
@@ -164,6 +195,12 @@ def permanently_delete_school(*, school_id: int, confirmation_name: str, actor, 
                 if scoped.model is AuditLog:
                     deleted, _ = _delete_school_audit_logs(school.id)
                 else:
+                    if scoped.model is Student:
+                        # PROTECT normally prevents deleting a merge target. Here both
+                        # students belong to the same school and are being removed.
+                        Student.objects.filter(
+                            school_id=school.id, merged_into__school_id=school.id,
+                        ).update(merged_into=None)
                     deleted, _ = scoped.model._default_manager.filter(
                         **{scoped.school_field.attname: school.id}
                     ).delete()
@@ -172,27 +209,7 @@ def permanently_delete_school(*, school_id: int, confirmation_name: str, actor, 
             deleted, _ = school.delete()
             database_records_deleted += deleted
 
-            User = get_user_model()
-            orphan_ids = list(
-                User.objects.filter(id__in=member_user_ids, memberships__isnull=True)
-                .filter(
-                    is_superuser=False,
-                    is_staff=False,
-                    platform_staff_membership__isnull=True,
-                )
-                .values_list("id", flat=True)
-            )
-            # A global employee account may still follow children at another school.
-            from parents.models import GuardianStudentRelation
-
-            guardian_user_ids = set(
-                GuardianStudentRelation.objects.filter(user_id__in=orphan_ids)
-                .values_list("user_id", flat=True)
-            )
-            orphan_ids = [user_id for user_id in orphan_ids if user_id not in guardian_user_ids]
-            if orphan_ids:
-                User.objects.filter(id__in=orphan_ids).delete()
-                deleted_user_accounts = len(orphan_ids)
+            deleted_user_accounts = _delete_orphaned_accounts(member_user_ids)
 
             # يبقى سجل منصة بلا FK للمدرسة المحذوفة وبلا اسم أو بيانات شخصية.
             record_event(

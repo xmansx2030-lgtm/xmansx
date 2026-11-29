@@ -14,7 +14,7 @@ from audit.models import AuditLog
 from common.security.identifiers import decrypt_national_id
 from devices.models import SchoolArrival
 from memberships.models import SchoolMembership
-from parents.models import GuardianActivation, GuardianRegistrationRequest, GuardianStudentRelation
+from parents.models import CustodyReview, GuardianActivation, GuardianRegistrationRequest, GuardianStudentRelation
 from school_sms.models import SchoolSmsIntegration
 from school_sms.providers import SmsProviderError, SmsProviderResult
 from school_sms.security import encrypt_secret
@@ -69,7 +69,7 @@ def register(env, *, mobile=None, identifier=None):
     return GuardianRegistrationRequest.objects.order_by("-id").first(), response.json()
 
 
-def approve(env, item, *, delivery="MANUAL", contact_bound=True):
+def approve(env, item, *, delivery="MANUAL", contact_bound=True, access_policy=None):
     response = post(
         env["staff"],
         f"/api/v1/staff/parents/registrations/{item.id}/decision/",
@@ -79,6 +79,7 @@ def approve(env, item, *, delivery="MANUAL", contact_bound=True):
             "verification_note": "تم التحقق حضورياً من الهوية وصلة القرابة والرقم",
             "contact_bound": contact_bound,
             "delivery": delivery,
+            **({"access_policy": access_policy} if access_policy is not None else {}),
         },
     )
     assert response.status_code == 200, response.content
@@ -169,6 +170,139 @@ def test_full_journey_secure_receipt_activation_and_replay(portal_env):
     assert replay.status_code == 409
     assert GuardianStudentRelation.objects.count() == 1
     assert not AuditLog.objects.filter(metadata__icontains=token).exists()
+
+
+def test_independent_custody_notifications_and_gate_permissions(portal_env, role_client, make_membership):
+    from parents.routing import absence_sms_mobiles
+
+    env = portal_env
+    deputy, _, deputy_user = role_client(["VICE_PRINCIPAL"], env["school"])
+    other_school, _, _ = role_client(["SCHOOL_MANAGER"])
+
+    def review_path(review_id):
+        return f"/api/v1/staff/parents/custody-reviews/{review_id}/decision/"
+
+    decision = {"approve": True, "note": "تمت مراجعة مستند الحضانة والصلاحيات المحددة بشكل مستقل"}
+
+    father, _, _ = activate(env)
+    father_client = env["parent"]
+    mother_client = Client()
+    mother_env = {**env, "parent": mother_client}
+    mother_mobile = "+966551900004"
+    item, _ = register(mother_env, mobile=mother_mobile)
+    mother_access = {
+        "is_custodian": True, "can_view": True, "can_submit": True,
+        "receive_notifications": True, "authority_reference": "مرجع حضانة اختباري",
+    }
+    proposal = approve(mother_env, item, contact_bound=False, access_policy=mother_access)
+    assert "activation_url" not in proposal and not GuardianActivation.objects.filter(request=item).exists()
+    path = review_path(proposal["custody_review_id"])
+    assert post(env["staff"], path, decision).json()["code"] == "CUSTODY_SECOND_REVIEWER"
+    assert post(other_school, path, decision).status_code == 404
+    make_membership(father.user, env["school"], ["VICE_PRINCIPAL"])
+    conflicted = Client()
+    assert post(conflicted, "/api/v1/auth/login/", {"mobile": father.user.mobile, "password": PASSWORD}).status_code == 200
+    assert post(conflicted, path, decision).json()["code"] == "CUSTODY_SELF_REVIEW"
+    assert other_school.get("/api/v1/staff/parents/custody-reviews/").json()["results"] == []
+    custody_review = deputy.get("/api/v1/staff/parents/custody-reviews/").json()["results"][0]
+    assert custody_review["policy"]["is_custodian"] is True
+    result = post(deputy, path, decision)
+    assert result.status_code == 200, result.content
+    assert CustodyReview.objects.get(pk=proposal["custody_review_id"]).reviewed_by == deputy_user
+    approval = result.json()
+    token = parse_qs(urlsplit(approval["activation_url"]).fragment)["token"][0]
+    assert post(mother_client, "/api/v1/parent/activation/", {
+        "token": token, "new_password": PASSWORD, "confirm_password": PASSWORD,
+    }).status_code == 200
+    mother = GuardianStudentRelation.objects.get(student=env["student"], user__mobile=mother_mobile)
+    assert mother.is_custodian and not mother.contact_bound
+
+    def configure(relation, *, confirm=True, **changes):
+        response = env["staff"].patch(
+            f"/api/v1/staff/parents/relations/{relation.id}/permissions/",
+            {
+                "expected_revision": relation.approval_revision,
+                "is_custodian": False, "can_view": True, "can_submit": False,
+                "receive_notifications": False, "authority_reference": "",
+                "receive_absence_sms": False, "pickup_allowed": False, "pickup_id_last4": "",
+                "verification_note": "تم التحقق من نطاق الصلاحيات المعتمد للطالب",
+                **changes,
+            }, content_type="application/json",
+        )
+        assert response.status_code == 202, response.content
+        if not confirm:
+            return response.json()["custody_review_id"]
+        result = post(deputy, review_path(response.json()["custody_review_id"]), decision)
+        assert result.status_code == 200, result.content
+
+    configure(father, receive_absence_sms=True)
+    configure(mother, **mother_access, receive_absence_sms=True, pickup_allowed=True, pickup_id_last4="4321")
+    father.refresh_from_db()
+    mother.refresh_from_db()
+    student = env["student"]
+    student.refresh_from_db()
+    assert student.guardian_sms_managed and student.guardian_pickup_managed
+    type(student).objects.filter(pk=student.id).update(
+        guardian_sms_managed=False, guardian_pickup_managed=False,
+    )
+    student.refresh_from_db()
+    assert student.guardian_sms_managed and student.guardian_pickup_managed
+    assert not father.receive_absence_sms and mother.receive_absence_sms
+    assert absence_sms_mobiles(school_id=env["school"].id, students=[student]) == {student.id: mother_mobile}
+
+    session = make_session(env)
+    father_root = f"/api/v1/parent/children/{father.id}/"
+    mother_root = f"/api/v1/parent/children/{mother.id}/"
+    assert father_client.get(father_root).json()["child"]["can_submit"] is False
+    assert mother_client.get(mother_root).json()["child"]["can_submit"] is True
+    assert not father_client.get("/api/v1/parent/notifications/").json()["items"]
+    assert any(row["kind"] == "ABSENCE" for row in mother_client.get("/api/v1/parent/notifications/").json()["items"])
+    denied = post(father_client, f"{father_root}corrections/", {
+        "session_id": session.id, "reason": "سبب طلب تصحيح اختباري",
+    })
+    assert (denied.status_code, denied.json()["code"]) == (403, "PARENT_ACTION_NOT_ALLOWED")
+
+    options = env["staff"].get(f"/api/v1/student-leaves/pickup-options/{student.id}/").json()
+    assert options["managed"] and [option["id"] for option in options["options"]] == [mother.id]
+    leave_input = {
+        "student_id": student.id, "leave_date": timezone.localdate().isoformat(),
+        "leave_time": "10:00", "reason": "موعد اختباري",
+    }
+    missing_ack = post(env["staff"], "/api/v1/student-leaves/", {**leave_input, "pickup_relation_id": mother.id})
+    assert (missing_ack.status_code, missing_ack.json()["code"]) == (409, "CUSTODY_LEAVE_REVIEW_REQUIRED")
+    leave_input["custody_ack_revision"] = options["custody_revision"]
+    assert post(env["staff"], "/api/v1/student-leaves/", {
+        **leave_input, "pickup_relation_id": father.id,
+    }).status_code == 409
+    response = post(env["staff"], "/api/v1/student-leaves/", {**leave_input, "pickup_relation_id": mother.id})
+    assert response.status_code == 201, response.content
+    leave_id = response.json()["id"]
+    guard, _, _ = role_client(["GATE_GUARD"], env["school"])
+    row = next(row for row in guard.get("/api/v1/gate/student-leaves/").json()["results"] if row["id"] == leave_id)
+    assert row["pickup_verification_required"] and row["pickup_available"] and not row["recipient_id_last4"]
+    release_path = f"/api/v1/gate/student-leaves/{leave_id}/release/"
+    assert post(guard, release_path, {"recipient_id_last4": "0000"}).json()["code"] == "PICKUP_ID_MISMATCH"
+    initial_review_id = configure(father, confirm=False)
+    urgent_review_id = configure(mother, confirm=False, **mother_access, formal_restriction=True)
+    assert CustodyReview.objects.get(pk=initial_review_id).status == "REJECTED"
+    mother.refresh_from_db()
+    assert not mother.pickup_allowed and not mother.receive_absence_sms
+    assert post(guard, release_path, {"recipient_id_last4": "4321"}).json()["code"] == "CUSTODY_LEAVE_REVIEW_REQUIRED"
+    assert post(deputy, review_path(urgent_review_id), {**decision, "approve": False}).status_code == 200
+    assert absence_sms_mobiles(school_id=env["school"].id, students=[student]) == {student.id: ""}
+    mother.refresh_from_db()
+    configure(mother, **mother_access, pickup_allowed=True, pickup_id_last4="4321")
+    assert post(guard, release_path, {"recipient_id_last4": "4321"}).json()["code"] == "CUSTODY_LEAVE_REVIEW_REQUIRED"
+    assert post(env["staff"], f"/api/v1/student-leaves/{leave_id}/cancel/", {
+        "reason": "إعادة تسجيل الاستئذان بعد مراجعة القيد الجديد",
+    }).status_code == 200
+    options = env["staff"].get(f"/api/v1/student-leaves/pickup-options/{student.id}/").json()
+    leave = post(env["staff"], "/api/v1/student-leaves/", {
+        **leave_input, "pickup_relation_id": mother.id, "custody_ack_revision": options["custody_revision"],
+    })
+    assert leave.status_code == 201, leave.content
+    release_path = f"/api/v1/gate/student-leaves/{leave.json()['id']}/release/"
+    assert post(guard, release_path, {"recipient_id_last4": "4321"}).status_code == 201
 
 
 @pytest.mark.parametrize("state", ["expired", "revoked", "used", "contact_changed"])
@@ -277,12 +411,36 @@ def test_one_account_multiple_schools_and_revocation_is_local(portal_env, role_c
         "url": "/api/v1/parent/registration/" + config["registration_url"].split("/")[-1] + "/",
     }
     item, _ = register(second_env)
+    own_requests = env["parent"].get("/api/v1/parent/registrations/").json()["results"]
+    assert {request["school_id"] for request in own_requests} == {env["school"].id, other_school.id}
+    assert own_requests[0]["id"] == item.id and own_requests[0]["status"] == "PENDING"
+    assert env["staff"].get("/api/v1/parent/registrations/").json()["results"] == []
     result = approve(second_env, item)
     token = parse_qs(urlsplit(result["activation_url"]).fragment)["token"][0]
     assert post(env["parent"], "/api/v1/parent/activation/", {"token": token}).status_code == 200
     children = env["parent"].get("/api/v1/parent/children/").json()["results"]
     assert len(children) == 2
     assert {c["school"]["id"] for c in children} == {env["school"].id, other_school.id}
+    result = env["staff"].patch(f"/api/v1/staff/parents/relations/{first.id}/permissions/", {
+        "expected_revision": first.approval_revision,
+        "is_custodian": False, "can_view": False, "can_submit": False,
+        "receive_notifications": False, "receive_absence_sms": False, "pickup_allowed": False,
+        "pickup_id_last4": "",
+        "formal_restriction": True, "manage_sms": True, "manage_pickup": True,
+        "authority_reference": "قيد رسمي لطالب واحد", "verification_note": "تم توثيق القيد الرسمي لطالب واحد فقط",
+    }, content_type="application/json")
+    assert result.status_code == 202, result.content
+    reviewer, _, _ = role_client(["VICE_PRINCIPAL"], env["school"])
+    review_id = result.json()["custody_review_id"]
+    result = post(reviewer, f"/api/v1/staff/parents/custody-reviews/{review_id}/decision/", {
+        "approve": True, "note": "تم التأكد من قرار التقييد ونطاق الطالب المحدد",
+    })
+    assert result.status_code == 200, result.content
+    student.refresh_from_db()
+    assert student.custody_revision == 0
+    remaining = env["parent"].get("/api/v1/parent/children/").json()["results"]
+    assert [record["school"]["id"] for record in remaining if record["student"]] == [other_school.id]
+    assert env["parent"].get(f"/api/v1/parent/children/{first.id}/").status_code == 404
     assert (
         post(
             env["staff"],

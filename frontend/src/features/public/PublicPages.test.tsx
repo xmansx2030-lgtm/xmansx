@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -47,22 +47,38 @@ describe("Public landing and school registration", () => {
     document.cookie = "csrftoken=test-token";
   });
 
-  it("explains the product, loads public plans and changes the interactive story", async () => {
+  it("shows the right starting point for each visitor and renders published plans", async () => {
     mockApi({
       "/auth/me/": UNAUTHENTICATED,
       "/auth/registration/plans/": { body: [PLAN] },
     });
     renderApp("/");
 
-    expect(await screen.findByRole("heading", { name: /كل تفاصيل المواظبة/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /كل يوم دراسي/ })).toBeInTheDocument();
     expect(await screen.findByText("باقة الانطلاقة")).toBeInTheDocument();
     expect(screen.getByText("مدة الباقة: ٣ أشهر")).toBeInTheDocument();
-    expect(screen.queryByText(/تُعرض هنا كل الباقات العامة النشطة/)).not.toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: /أنشئ مدرستك الآن/ }).at(0)).toHaveAttribute("href", "/register");
+    expect(screen.getByRole("link", { name: "ابدأ التجربة" })).toHaveAttribute("href", "/register?plan=7");
 
+    const audience = within(screen.getByRole("navigation", { name: "ابدأ حسب دورك" }));
+    expect(audience.getByRole("link", { name: /لإدارة المدرسة/ })).toHaveAttribute("href", "/register");
+    expect(audience.getByRole("link", { name: /للمعلمين والموظفين/ })).toHaveAttribute("href", "/login");
+    expect(audience.getByRole("link", { name: /لأولياء الأمور/ })).toHaveAttribute("href", "#families");
+    expect(screen.getByRole("link", { name: "دخول ولي الأمر" })).toHaveAttribute("href", "/login?returnTo=%2Fparent");
+    expect(screen.getByRole("heading", { name: "الاستئذان وبوابة الخروج" })).toBeInTheDocument();
+  });
+
+  it("lets visitors open the parent registration guidance without needing an account", async () => {
+    mockApi({
+      "/auth/me/": UNAUTHENTICATED,
+      "/auth/registration/plans/": { body: [] },
+    });
+    renderApp("/");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("tab", { name: /متابعة تربط المعلومة بالإجراء/ }));
-    expect(screen.getByRole("tabpanel")).toHaveTextContent("الأعذار والإنذارات والإحالات");
+    const question = await screen.findByText("كيف أنشئ حساب ولي أمر لأول مرة؟");
+    await user.click(question);
+    expect(question.closest("details")).toHaveAttribute("open");
+    expect(screen.getByText(/اطلب رابط تسجيل ولي الأمر من مدرسة ابنك/)).toBeVisible();
+    expect(screen.getByText("لا توجد باقات معلنة حاليًا.")).toBeInTheDocument();
   });
 
   it("presents a zero-price plan as permanently free instead of a trial", async () => {

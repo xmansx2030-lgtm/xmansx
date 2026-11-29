@@ -38,6 +38,8 @@ export interface ReportResponse<TSummary, TRow> {
 
 export interface AbsenceRow {
   student_id: number;
+  section_id?: number;
+  section_department?: string;
   full_name: string;
   guardian_mobile: string;
   grade_name: string;
@@ -115,6 +117,29 @@ function downloadBlob(blob: Blob, filename: string) {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+export async function downloadReportPdf(
+  report: "absence" | "lateness" | "referrals",
+  filters: CommonReportFilters,
+  extra: Record<string, string | number | undefined>,
+  signal: AbortSignal,
+) {
+  const params = query({ ...filters, page: undefined, pageSize: undefined, allResults: false }, extra);
+  const response = await fetch(`${API_BASE_URL}/reports/${report}/export.pdf?${params}`, {
+    credentials: "include",
+    signal,
+  });
+  if (!response.ok) {
+    const error: { message?: unknown } | null = await response.json().catch(() => null);
+    throw new Error(typeof error?.message === "string" ? error.message : "تعذر تنزيل التقرير بصيغة PDF.");
+  }
+  if (response.headers.get("Content-Type")?.split(";", 1)[0] !== "application/pdf") {
+    throw new Error("تعذر استلام ملف PDF صالح.");
+  }
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  downloadBlob(blob, `${report}-report.pdf`);
 }
 
 async function downloadReportExcel(

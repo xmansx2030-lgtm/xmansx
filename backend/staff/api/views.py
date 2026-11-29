@@ -17,11 +17,11 @@ from accounts.mobile import mask_mobile, normalize_mobile
 from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
-from common.excel_security import read_header_candidates, validate_upload
+from common.excel_security import EMPTY_FILE_MESSAGE, read_header_candidates, validate_upload
 from common.pagination import DefaultPagination
 from memberships.api_base import SETTINGS_WRITE_ROLES, SchoolScopedAPIView
 from memberships.models import SchoolRole
-from staff.models import StaffImportJob, StaffImportStatus, StaffProfile
+from staff.models import StaffImportJob, StaffImportRow, StaffImportStatus, StaffProfile
 from staff.services import counselor_sections as counselor_section_service
 from staff.services import management
 from staff.services import manual as manual_service
@@ -33,6 +33,8 @@ from staff.services.directory import (
 )
 from staff.services.imports import commit as commit_service
 from staff.services.imports import mapping as mapping_service
+from staff.services.imports import review as review_service
+from staff.services.imports.pipeline import error_message_for
 from staff.tasks import process_staff_import_job
 
 MANAGER_ONLY = SETTINGS_WRITE_ROLES
@@ -497,6 +499,8 @@ def _serialize_job(job: StaffImportJob) -> dict:
         "original_filename": job.original_filename,
         "headers": job.headers,
         "header_row": int(job.summary.get("header_row", 1)),
+        "source_sheet_names": job.summary.get("source_sheet_names", []),
+        "workbook_sheet_count": job.summary.get("workbook_sheet_count"),
         "column_mapping": job.column_mapping,
         "suggested_mapping": job.summary.get("suggested_mapping"),
         "total_rows": job.total_rows,
@@ -508,9 +512,22 @@ def _serialize_job(job: StaffImportJob) -> dict:
         "summary": {
             k: v
             for k, v in job.summary.items()
-            if k not in ("suggested_mapping", "header_row")
+            if k not in (
+                "suggested_mapping", "header_row", "source_sheet_names",
+                "workbook_sheet_count", "review_rows",
+                "source_import_id", "correction_job_id", "corrected_rows", "preview_revision",
+            )
         },
+        "source_import_id": job.summary.get("source_import_id"),
+        "correction_job_id": job.summary.get("correction_job_id"),
+        "corrected_count": len(job.summary.get("corrected_rows", [])),
+        "preview_revision": job.summary.get("preview_revision", 0),
+        "has_review_report": "review_rows" in job.summary,
         "error_code": job.error_code,
+        "error_message": {
+            "IMPORT_EMPTY_FILE": EMPTY_FILE_MESSAGE,
+            "IMPORT_FILE_TOO_LARGE": "عدد صفوف الملف يتجاوز الحد المسموح.",
+        }.get(job.error_code, ""),
         "created_at": job.created_at.isoformat(),
     }
 
@@ -532,8 +549,9 @@ class StaffImportUploadView(SchoolScopedAPIView):
             unsupported_code="STAFF_IMPORT_INVALID_FILE",
             invalid_code="STAFF_IMPORT_INVALID_FILE",
         )
+        sheet_metadata = {}
         header_row, headers = mapping_service.select_header_row(
-            read_header_candidates(uploaded)
+            read_header_candidates(uploaded, sheet_metadata=sheet_metadata)
         )
         suggested = mapping_service.suggest_mapping(headers)
         job = StaffImportJob.objects.create(
@@ -542,7 +560,7 @@ class StaffImportUploadView(SchoolScopedAPIView):
             original_filename=uploaded.name[:255],
             file=uploaded,
             headers=headers,
-            summary={"suggested_mapping": suggested, "header_row": header_row},
+            summary={"suggested_mapping": suggested, "header_row": header_row, **sheet_metadata},
         )
         record_event(
             AuditAction.STAFF_IMPORT_UPLOADED,
@@ -567,23 +585,32 @@ class StaffImportProcessView(SchoolScopedAPIView):
     write_roles = MANAGER_ONLY
 
     def post(self, request: Request, job_id: int) -> Response:
-        job = get_object_or_404(StaffImportJob, id=job_id, school=request.school)
-        if job.status not in (
-            StaffImportStatus.UPLOADED,
-            StaffImportStatus.READY_FOR_REVIEW,
-            StaffImportStatus.FAILED,
-        ):
-            raise ApiError("IMPORT_ALREADY_RUNNING", "الاستيراد قيد التنفيذ حالياً.", 409)
-        mapping = request.data.get("mapping") or job.summary.get("suggested_mapping") or {}
-        mapping = {k: v for k, v in mapping.items() if v is not None}
-        mapping_service.validate_mapping(mapping, headers_count=len(job.headers))
-        job.column_mapping = mapping
-        job.status = StaffImportStatus.PROCESSING
-        job.error_code = ""
         try:
             with transaction.atomic():
+                job = get_object_or_404(
+                    StaffImportJob.objects.select_for_update(), id=job_id, school=request.school
+                )
+                if job.status not in (
+                    StaffImportStatus.UPLOADED,
+                    StaffImportStatus.READY_FOR_REVIEW,
+                    StaffImportStatus.FAILED,
+                ):
+                    raise ApiError("IMPORT_ALREADY_RUNNING", "الاستيراد قيد التنفيذ حالياً.", 409)
+                if job.summary.get("source_import_id"):
+                    raise ApiError("IMPORT_NOT_READY", "مسودة التصحيحات تُعدّل من المعاينة.", 409)
+                mapping = request.data.get("mapping") or job.summary.get("suggested_mapping") or {}
+                mapping = {k: v for k, v in mapping.items() if v is not None}
+                mapping_service.validate_mapping(mapping, headers_count=len(job.headers))
+                job.column_mapping = mapping
+                job.status = StaffImportStatus.PROCESSING
+                job.error_code = ""
+                job.summary = {
+                    **job.summary, "preview_revision": job.summary.get("preview_revision", 0) + 1,
+                }
                 job.save(
-                    update_fields=["column_mapping", "status", "error_code", "updated_at"]
+                    update_fields=[
+                        "column_mapping", "status", "error_code", "summary", "updated_at",
+                    ]
                 )
         except IntegrityError as exc:
             if StaffImportJob.objects.filter(
@@ -605,13 +632,35 @@ class StaffImportPreviewView(SchoolScopedAPIView):
 
     def get(self, request: Request, job_id: int) -> Response:
         job = get_object_or_404(StaffImportJob, id=job_id, school=request.school)
+        category = request.query_params.get("category", "").strip()
+        paginator = DefaultPagination()
+        if job.status == StaffImportStatus.COMPLETED and category == "NOT_APPLIED":
+            report = job.summary.get("review_rows", [])
+            page = paginator.paginate_queryset(report, request)
+            corrected = set(job.summary.get("corrected_rows", []))
+            staged = set()
+            if draft_id := job.summary.get("correction_job_id"):
+                staged = set(StaffImportRow.objects.filter(
+                    job_id=draft_id, job__school=request.school,
+                    job__status=StaffImportStatus.READY_FOR_REVIEW,
+                ).values_list("row_number", flat=True))
+            if corrected or staged:
+                page = [
+                    {**row, "data": {
+                        **row["data"],
+                        "corrected": row["row_number"] in corrected,
+                        "in_correction_draft": row["row_number"] in staged,
+                    }}
+                    for row in page
+                ]
+            return paginator.get_paginated_response(page)
         if job.status != StaffImportStatus.READY_FOR_REVIEW:
             raise ApiError("IMPORT_NOT_READY", "المعاينة غير جاهزة بعد.", status_code=409)
         rows = job.rows.all()
-        category = request.query_params.get("category", "").strip()
-        if category:
+        if category == "NOT_APPLIED":
+            rows = rows.filter(status__in=["ERROR", "DUPLICATE_IN_FILE", "NEEDS_MANUAL_ACTION"])
+        elif category:
             rows = rows.filter(status=category)
-        paginator = DefaultPagination()
         page = paginator.paginate_queryset(rows, request)
         return paginator.get_paginated_response(
             [
@@ -627,14 +676,49 @@ class StaffImportPreviewView(SchoolScopedAPIView):
         )
 
 
+class StaffImportRowCorrectionSerializer(serializers.Serializer):
+    full_name = serializers.CharField(required=False, max_length=200, allow_blank=False)
+    mobile = serializers.CharField(required=False, max_length=32, allow_blank=False)
+    employee_number = serializers.CharField(required=False, max_length=30, allow_blank=True)
+    job_title = serializers.CharField(required=False, max_length=100, allow_blank=True)
+
+
+class StaffImportRowCorrectionView(SchoolScopedAPIView):
+    read_roles = MANAGER_ONLY
+    write_roles = MANAGER_ONLY
+
+    def patch(self, request: Request, job_id: int, row_number: int) -> Response:
+        serializer = StaffImportRowCorrectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not serializer.validated_data:
+            raise ApiError("VALIDATION_ERROR", "أدخل التعديل المطلوب في هذا الصف.")
+        source, job, corrected = review_service.correct_row(
+            job_id=job_id, row_number=row_number, school=request.school, actor=request.user,
+            request=request, corrections=serializer.validated_data,
+        )
+        return Response({
+            "job": _serialize_job(job),
+            "source": _serialize_job(source) if source != job else None,
+            "row": {
+                "status": corrected["status"],
+                "error_codes": corrected["errors"],
+                "error_message": error_message_for(corrected["errors"]),
+            },
+        })
+
+
 class StaffImportCommitView(SchoolScopedAPIView):
     read_roles = MANAGER_ONLY
     write_roles = MANAGER_ONLY
 
     def post(self, request: Request, job_id: int) -> Response:
         job = get_object_or_404(StaffImportJob, id=job_id, school=request.school)
+        serializer = serializers.IntegerField(min_value=0, required=False)
+        revision = request.data.get("preview_revision")
+        if revision is not None:
+            revision = serializer.run_validation(revision)
         job, credentials = commit_service.commit_import(
-            job_id=job.id, actor=request.user, request=request
+            job_id=job.id, actor=request.user, request=request, preview_revision=revision
         )
         payload = _serialize_job(job)
         # كلمات المرور المؤقتة: في هذه الاستجابة فقط — تظهر مرة واحدة ولا تخزن
@@ -646,14 +730,23 @@ class StaffImportCancelView(SchoolScopedAPIView):
     read_roles = MANAGER_ONLY
     write_roles = MANAGER_ONLY
 
+    @transaction.atomic
     def post(self, request: Request, job_id: int) -> Response:
-        job = get_object_or_404(StaffImportJob, id=job_id, school=request.school)
+        jobs = StaffImportJob.objects.filter(school=request.school)
+        job = get_object_or_404(jobs, id=job_id)
+        source = None
+        if source_id := job.summary.get("source_import_id"):
+            source = get_object_or_404(jobs.select_for_update(), id=source_id)
+        job = get_object_or_404(jobs.select_for_update(), id=job_id)
         if job.status in (StaffImportStatus.COMPLETED, StaffImportStatus.IMPORTING):
             raise ApiError(
                 "STAFF_IMPORT_ALREADY_COMMITTED", "لا يمكن إلغاء استيراد معتمد.", 409
             )
         job.status = StaffImportStatus.CANCELLED
         job.save(update_fields=["status", "updated_at"])
+        if source and source.summary.get("correction_job_id") == job.id:
+            source.summary.pop("correction_job_id")
+            source.save(update_fields=["summary", "updated_at"])
         job.rows.all().delete()
         if job.file:
             job.file.delete(save=False)

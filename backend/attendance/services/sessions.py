@@ -10,6 +10,7 @@
 """
 
 import hashlib
+from datetime import datetime, timedelta
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone as dj_timezone
@@ -30,6 +31,7 @@ from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
 from memberships.models import SchoolRole
+from schools.models import School
 from schools.services.settings import get_or_create_settings
 from students.services.enrollments import students_for_section
 
@@ -357,7 +359,12 @@ def _submit_locked(*, session_id: int, school, membership, marks: list[dict]):
     return session, roster, None
 
 
-def _can_edit(session: AttendanceSession, membership, roles: list[str]) -> None:
+def teacher_edit_deadline(session: AttendanceSession, *, school: School) -> datetime:
+    settings_obj = get_or_create_settings(school=school)
+    return session.submitted_at + timedelta(minutes=settings_obj.attendance_edit_window_minutes)
+
+
+def _can_edit(session: AttendanceSession, membership, roles: list[str], *, school: School) -> None:
     if ADMIN_CORRECTION_ROLES & set(roles):
         return  # تصحيح إداري — بلا نافذة
     if SchoolRole.TEACHER not in roles:
@@ -372,10 +379,7 @@ def _can_edit(session: AttendanceSession, membership, roles: list[str]) -> None:
             "لا يمكنك تعديل تحضير اعتمده معلم آخر.",
             status_code=403,
         )
-    settings_obj = get_or_create_settings(school=session.school)
-    window = settings_obj.attendance_edit_window_minutes
-    elapsed = (dj_timezone.now() - session.submitted_at).total_seconds() / 60
-    if elapsed > window:
+    if dj_timezone.now() > teacher_edit_deadline(session, school=school):
         raise ApiError(
             "ATTENDANCE_EDIT_WINDOW_EXPIRED",
             "انتهت المدة المسموحة لك لتعديل التحضير.",
@@ -414,7 +418,7 @@ def edit_session(
         )
         if session.status != AttendanceSessionStatus.SUBMITTED:
             raise ApiError("VALIDATION_ERROR", "لا يمكن تعديل جلسة غير معتمدة.")
-        _can_edit(session, membership, roles)
+        _can_edit(session, membership, roles, school=school)
         reason = reason.strip()
         if ADMIN_CORRECTION_ROLES & set(roles) and not reason:
             raise ApiError("VALIDATION_ERROR", "سبب التصحيح الإداري مطلوب.")

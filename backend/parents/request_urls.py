@@ -15,6 +15,10 @@ urlpatterns = [
     ),
     path("parent/children/<int:relation_id>/excuses/", views.ParentExcusesView.as_view()),
     path(
+        "parent/children/<int:relation_id>/excuses/<int:request_id>/",
+        views.ParentExcuseDetailView.as_view(),
+    ),
+    path(
         "parent/children/<int:relation_id>/excuses/<int:request_id>/resubmit/",
         views.ParentExcuseResubmitView.as_view(),
     ),
@@ -27,10 +31,18 @@ urlpatterns = [
         views.ParentExcuseAttachmentsView.as_view(),
     ),
     path(
+        "parent/children/<int:relation_id>/excuses/<int:request_id>/attachments/prepare/",
+        views.ParentExcuseAttachmentReservationView.as_view(),
+    ),
+    path(
         "parent/children/<int:relation_id>/excuses/<int:request_id>/attachments/<int:attachment_id>/download/",
         views.ParentAttachmentDownloadView.as_view(),
     ),
     path("parent/children/<int:relation_id>/corrections/", views.ParentCorrectionsView.as_view()),
+    path(
+        "parent/children/<int:relation_id>/corrections/<int:request_id>/",
+        views.ParentCorrectionDetailView.as_view(),
+    ),
     path(
         "parent/children/<int:relation_id>/corrections/<int:request_id>/cancel/",
         views.ParentCorrectionCancelView.as_view(),
@@ -50,6 +62,10 @@ urlpatterns = [
         views.ParentPublicationAcknowledgeView.as_view(),
     ),
     path("staff/parents/requests/", views.StaffRequestsView.as_view()),
+    path(
+        "staff/parents/requests/<str:request_type>/<int:request_id>/",
+        views.StaffRequestDetailView.as_view(),
+    ),
     path("staff/parents/acknowledgements/", views.StaffAcknowledgementsView.as_view()),
     path(
         "staff/parents/excuses/<int:request_id>/decision/", views.StaffExcuseDecisionView.as_view()

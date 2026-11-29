@@ -1,5 +1,7 @@
 """‏Serializers الحضور — serializer-first (قاعدة OPENAPI.md من المرحلة 5)."""
 
+from datetime import datetime
+
 from rest_framework import serializers
 
 from attendance.models import AttendanceMarkStatus, AttendanceSession
@@ -133,6 +135,7 @@ class RosterStudentSerializer(serializers.Serializer):
     student_id = serializers.IntegerField()
     full_name = serializers.CharField()
     national_id_masked = serializers.CharField()
+    custody_review_required = serializers.BooleanField(required=False)
 
 
 class MarkSerializer(serializers.Serializer):
@@ -150,6 +153,7 @@ class SessionSerializer(serializers.Serializer):
     submitted_by = serializers.CharField(allow_null=True)
     submitted_at = serializers.DateTimeField(allow_null=True)
     can_edit = serializers.BooleanField()
+    edit_deadline = serializers.DateTimeField(allow_null=True)
     roster = RosterStudentSerializer(many=True)
     marks = MarkSerializer(many=True)
 
@@ -350,7 +354,18 @@ class PreparationTodaySerializer(serializers.Serializer):
     periods = PreparationPeriodSerializer(many=True)
 
 
-def serialize_session(session: AttendanceSession, roster: list[dict], *, can_edit: bool) -> dict:
+def serialize_session(
+    session: AttendanceSession,
+    roster: list[dict],
+    *,
+    can_edit: bool,
+    edit_deadline: datetime | None,
+) -> dict:
+    from students.models import Student
+
+    custody_students = set(Student.objects.filter(
+        school_id=session.school_id, id__in=[row["student_id"] for row in roster], custody_revision__gt=0,
+    ).values_list("id", flat=True))
     submitter = None
     if session.submitted_by_membership_id:
         profile = getattr(session.submitted_by_membership, "staff_profile", None)
@@ -382,7 +397,11 @@ def serialize_session(session: AttendanceSession, roster: list[dict], *, can_edi
         "submitted_by": submitter,
         "submitted_at": session.submitted_at.isoformat() if session.submitted_at else None,
         "can_edit": can_edit,
-        "roster": roster,
+        "edit_deadline": edit_deadline.isoformat() if edit_deadline else None,
+        "roster": [
+            {**row, "custody_review_required": True} if row["student_id"] in custody_students else row
+            for row in roster
+        ],
         "marks": [
             {
                 "student_id": m.student_id,

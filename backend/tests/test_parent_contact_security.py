@@ -12,6 +12,7 @@ from django.utils import timezone
 from accounts.models import User
 from common.tenant_rls import clear_tenant_context, tenant_context
 from parents.models import (
+    CustodyReview,
     GuardianActivation,
     GuardianContactReview,
     GuardianRegistrationRequest,
@@ -250,6 +251,15 @@ def test_non_bypass_postgres_role_enforces_parent_index_contact_change_and_globa
     student_b = _student(school_b, "b")
     relation_a = _relation(student_a, parent, reviewer)
     relation_b = _relation(student_b, parent, reviewer)
+    own_request = GuardianRegistrationRequest.objects.create(
+        school=school_b, requested_by=parent, name="طلب ولي الأمر", mobile_encrypted="encrypted",
+        identifier_encrypted="encrypted", mobile_hash="m" * 64, identifier_hash="i" * 64,
+        receipt_hash="j" * 64,
+    )
+    custody = CustodyReview.objects.create(
+        school=school_b, student=student_b, relation=relation_b,
+        proposed_by=reviewer, kind=CustodyReview.Kind.PERMISSIONS, revision=1, payload={},
+    )
     teacher_membership = make_membership(parent, school_a, ["TEACHER"])
     role = connection.ops.quote_name(f"parent_rls_{uuid4().hex}")
     try:
@@ -264,14 +274,22 @@ def test_non_bypass_postgres_role_enforces_parent_index_contact_change_and_globa
         clear_tenant_context()
         assert GuardianStudentRelation.objects.count() == 0
         assert Student.objects.count() == 0
+        assert GuardianRegistrationRequest.objects.count() == 0
+        assert CustodyReview.objects.count() == 0
         with tenant_context(user_id=parent.id):
             assert set(GuardianStudentRelation.objects.values_list("id", flat=True)) == {
                 relation_a.id,
                 relation_b.id,
             }
             assert Student.objects.count() == 0
+            assert list(GuardianRegistrationRequest.objects.values_list("id", flat=True)) == [own_request.id]
+            assert CustodyReview.objects.count() == 0
+        with tenant_context(school_id=school_b.id, user_id=reviewer.id):
+            assert CustodyReview.objects.get().id == custody.id
         with tenant_context(school_id=school_a.id, user_id=reviewer.id):
             assert not Student.objects.filter(pk=student_b.pk).exists()
+            assert not GuardianRegistrationRequest.objects.exists()
+            assert not CustodyReview.objects.exists()
             Student.objects.filter(pk=student_a.pk).update(guardian_mobile="+966550019999")
             assert (
                 GuardianStudentRelation.objects.get(pk=relation_a.pk).status

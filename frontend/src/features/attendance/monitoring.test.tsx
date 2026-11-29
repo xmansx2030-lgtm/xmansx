@@ -269,11 +269,13 @@ describe("attendance monitoring", () => {
     });
 
     renderApp("/");
-    const card = await screen.findByTestId("monitoring-summary-card");
-    expect(await within(card).findByTestId("monitoring-summary-line")).toHaveTextContent(
-      "3 فصلًا",
+    const card = await screen.findByTestId("role-workspace");
+    const progress = await within(card).findByRole("progressbar", { name: "اعتماد تحضير فصول الحصة" });
+    expect(progress).toHaveAttribute("max", "3");
+    expect(within(card).getByRole("link", { name: "معالجة التحضير المتأخر" })).toHaveAttribute(
+      "href",
+      "/attendance/monitoring?status=OVERDUE_OPEN",
     );
-    expect(screen.getByRole("link", { name: "عرض تفاصيل الفصول" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "متابعة التحضير" }).length).toBeGreaterThan(0);
   });
 

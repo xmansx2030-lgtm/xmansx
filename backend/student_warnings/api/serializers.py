@@ -122,6 +122,8 @@ class WarningSerializer(serializers.Serializer):
     voided_at = serializers.DateTimeField(allow_null=True)
     voided_by = serializers.CharField(allow_null=True)
     void_reason = serializers.CharField()
+    academic_year = serializers.CharField(required=False)
+    document_id = serializers.IntegerField(required=False, allow_null=True)
 
 
 class WarningDetailSerializer(WarningSerializer):
@@ -129,3 +131,4 @@ class WarningDetailSerializer(WarningSerializer):
     current_metric_value = serializers.IntegerField()
     metric_drifted = serializers.BooleanField()
     snapshot = serializers.DictField()
+    detail_rows = serializers.ListField(child=serializers.DictField())

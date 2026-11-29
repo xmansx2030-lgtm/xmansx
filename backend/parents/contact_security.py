@@ -112,11 +112,13 @@ def recipient_blocked(*, school, student_id: int, mobile: str) -> bool:
     ).exists()
 
 
-def blocked_student_ids(*, school, students) -> set[int]:
+def blocked_student_ids(*, school, students=(), mobiles=None) -> set[int]:
     """Batch the explicit recipient check so a large SMS preview has no per-row queries."""
     from parents.models import RecipientContactBlock
 
-    hashes = {student.pk: recipient_hash(student.guardian_mobile) for student in students}
+    if mobiles is None:
+        mobiles = {student.pk: student.guardian_mobile for student in students}
+    hashes = {student_id: recipient_hash(mobile) for student_id, mobile in mobiles.items() if mobile}
     return {
         student_id
         for student_id, mobile_hash in RecipientContactBlock.objects.filter(

@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { AlertCircle, Send, UserRoundCheck } from "lucide-react";
 import { useState } from "react";
 
 import { ApiError } from "@/api/client";
@@ -100,12 +101,12 @@ export function ReferralCreateCard({
   if (duplicate) {
     return (
       <div
-        className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm"
+        className="teacher-referral-duplicate space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-sm"
         data-testid="referral-duplicate"
       >
-        <h2 className="font-bold">يوجد {schoolType === "GIRLS" ? "للطالبة" : "للطالب"} ملف متابعة مفتوح في نفس الفئة</h2>
+        <h3 className="flex items-start gap-2 font-bold"><AlertCircle aria-hidden size={19} className="mt-0.5 shrink-0 text-amber-800" /> يوجد {schoolType === "GIRLS" ? "للطالبة" : "للطالب"} ملف متابعة مفتوح في نفس الفئة</h3>
         <p className="text-sm text-slate-700">
-          الأفضل إضافة ملاحظتك إلى الحالة القائمة بدل فتح حالة جديدة، لتصل جميع الملاحظات إلى المسؤول الحالي في مسار واحد.
+          أضف ملاحظتك إلى الملف المفتوح لتصل إلى المسؤول الحالي.
         </p>
         <label className="flex flex-col gap-1 text-sm">
           ملاحظتك
@@ -154,17 +155,21 @@ export function ReferralCreateCard({
 
   return (
     <div
-      className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+      className="teacher-panel teacher-referral-compose space-y-3 p-4 sm:p-5"
       data-testid="referral-create"
     >
-      <h2 className="font-bold">إحالة {schoolType === "GIRLS" ? "الطالبة" : "الطالب"} للمتابعة</h2>
-      <p className="text-sm text-slate-600">
-        {schoolType === "GIRLS" ? "الطالبة" : "الطالب"}: <strong data-testid="referral-student">{student.name}</strong>
-      </p>
-      <p className="text-xs text-slate-500">
-        اكتب ملاحظة واقعية قابلة للملاحظة (مثال: «نام داخل الحصة ثلاث مرات هذا
-        الأسبوع») — ستصل الإحالة إلى الوكيل المسؤول أولًا، وهي طلب متابعة وليست تشخيصًا.
-      </p>
+      <div className="teacher-referral-compose-heading">
+        <span className="teacher-care-avatar"><UserRoundCheck aria-hidden size={19} /></span>
+        <div className="min-w-0">
+          <h3 className="font-bold">إحالة {schoolType === "GIRLS" ? "الطالبة" : "الطالب"} للمتابعة</h3>
+          <p className="break-words text-sm text-slate-700"><strong data-testid="referral-student">{student.name}</strong></p>
+        </div>
+      </div>
+
+      {options.isError && <div className="space-y-2">
+        <p role="alert" className="text-sm text-red-800">تعذر تحميل فئات الإحالة.</p>
+        <Button variant="secondary" onClick={() => void options.refetch()}>إعادة المحاولة</Button>
+      </div>}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="flex min-w-0 flex-col gap-1 text-sm">
@@ -172,13 +177,14 @@ export function ReferralCreateCard({
           <select
             data-testid="referral-category"
             value={category}
+            disabled={options.isPending || createMutation.isPending}
             onChange={(event) => {
               setCategory(event.target.value);
               setReason("");
             }}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           >
-            <option value="">اختر الفئة</option>
+            <option value="">{options.isPending ? "جارٍ تحميل الفئات..." : "اختر الفئة"}</option>
             {categories.map((item) => (
               <option key={item.value} value={item.value}>
                 {item.label}
@@ -192,10 +198,10 @@ export function ReferralCreateCard({
             data-testid="referral-reason"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
-            disabled={category === ""}
+            disabled={category === "" || createMutation.isPending}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           >
-            <option value="">اختر السبب</option>
+            <option value="">{category ? "اختر السبب" : "اختر الفئة أولًا"}</option>
             {reasons.map((item) => (
               <option key={item.value} value={item.value}>
                 {item.label}
@@ -212,6 +218,9 @@ export function ReferralCreateCard({
           value={description}
           onChange={(event) => setDescription(event.target.value)}
           rows={3}
+          readOnly={createMutation.isPending}
+          required={requiresDescription}
+          placeholder="مثال: نام داخل الحصة ثلاث مرات هذا الأسبوع"
           className="rounded-lg border border-slate-300 px-3 py-2"
         />
       </label>
@@ -229,9 +238,10 @@ export function ReferralCreateCard({
           disabled={!ready || createMutation.isPending}
           data-testid="save-referral"
         >
+          <Send aria-hidden size={16} />
           {createMutation.isPending ? "جارٍ الإرسال..." : "إرسال الإحالة"}
         </Button>
-        <Button variant="secondary" className="w-full justify-center sm:w-auto" onClick={onCancel}>
+        <Button variant="secondary" className="w-full justify-center sm:w-auto" onClick={onCancel} disabled={createMutation.isPending}>
           إلغاء
         </Button>
       </div>

@@ -28,6 +28,7 @@ export interface RosterStudent {
   student_id: number;
   full_name: string;
   national_id_masked: string;
+  custody_review_required?: boolean;
 }
 
 export type SessionMarkStatus = "ABSENT";
@@ -47,6 +48,7 @@ export interface AttendanceSessionData {
   submitted_by: string | null;
   submitted_at: string | null;
   can_edit: boolean;
+  edit_deadline?: string | null;
   roster: RosterStudent[];
   marks: SessionMark[];
 }

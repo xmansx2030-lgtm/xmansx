@@ -1,6 +1,7 @@
 """اختبارات واجهات الإرشاد (م14) — الأدوار وخصوصية المعلم والعزل وmass assignment."""
 
 import pytest
+from django.utils import timezone
 
 from counseling.models import CaseStatus, CounselorCase
 from referrals.models import ReferralCategory, ReferralReason
@@ -91,6 +92,7 @@ def test_case_visibility_by_role(env):
     referral_id = CounselorCase.objects.get(id=case_id).primary_referral_id
     referral_detail = env["counselor_client"].get(f"{REFERRALS}{referral_id}/")
     assert referral_detail.json()["counseling_case_id"] == case_id
+    assert referral_detail.json()["can_open_counseling_case"] is True
 
     # المرشد صاحب الحالة والمدير والوكيل يرونها
     assert env["counselor_client"].get(f"{CASES}{case_id}/").status_code == 200
@@ -136,6 +138,26 @@ def test_other_counselor_cannot_write_into_the_case(env):
         ).status_code
         == 404
     )  # لا يراها أصلًا
+
+
+def test_only_manager_can_reassign_and_referral_respects_new_case_access(env):
+    case_id = make_case(env)
+    referral_id = CounselorCase.objects.get(id=case_id).primary_referral_id
+    path = f"{CASES}{case_id}/reassign/"
+    payload = {"counselor_membership_id": env["counselor2"].id}
+    for client_name in ("vice_client", "counselor_client"):
+        assert json_post(env[client_name], path, payload).status_code == 403
+
+    manager = env["manager_client"]
+    reassigned = json_post(manager, path, payload)
+    assert reassigned.status_code == 200
+    assert reassigned.json()["counselor_membership_id"] == env["counselor2"].id
+    original = env["counselor_client"].get(f"{REFERRALS}{referral_id}/").json()
+    assert original["counseling_case_id"] == case_id
+    assert original["can_open_counseling_case"] is False
+    assert env["counselor_client"].get(f"{CASES}{case_id}/").status_code == 404
+    assert env["counselor2_client"].get(f"{CASES}{case_id}/").status_code == 200
+    assert manager.get(f"{REFERRALS}{referral_id}/").json()["can_open_counseling_case"] is True
 
 
 # ---------------------------------------------------------------- الملف والمسار
@@ -458,3 +480,44 @@ def test_case_list_filters_and_sorting(env):
     assert client.get(f"{CASES}?sort=oldest_unattended").status_code == 200
     row = client.get(CASES).json()["results"][0]
     assert row["student_name"] and row["referral_category_label"] == "المواظبة"
+
+
+def test_actionable_dashboard_queues_match_the_case_scope(env):
+    case_id = make_case(env)
+    client = env["counselor_client"]
+    plan = json_post(
+        client, f"{CASES}{case_id}/plans/",
+        {"title": "خطة اختبار", "start_date": str(timezone.localdate()), "activate": False},
+    )
+    assert plan.status_code == 201
+    plan_url = f"/api/v1/counselor/plans/{plan.json()['id']}/"
+    assert json_post(
+        client, f"{plan_url}activities/", {
+            "activity_type": "STUDENT_CHECK_IN", "title": "متابعة اليوم",
+            "due_date": str(timezone.localdate()),
+        }
+    ).status_code == 201
+    assert client.get(DASHBOARD).json()["due_activities"] == 0
+    assert client.get(f"{CASES}?attention=due").json()["results"] == []
+    assert client.get(CASES).json()["results"][0]["next_activity_due"] is None
+    assert json_post(client, f"{plan_url}status/", {"status": "ACTIVE"}).status_code == 200
+
+    assert json_post(
+        client, f"{CASES}{case_id}/teacher-requests/", {
+            "teacher_membership_id": env["teacher_membership"].id,
+            "request_type": "CUSTOM", "question": "هل شارك الطالب اليوم؟",
+        }
+    ).status_code == 201
+    for queue, counter in (("due", "due_activities"), ("teacher", "waiting_teacher_response")):
+        assert client.get(DASHBOARD).json()[counter] == 1
+        matching_cases = client.get(f"{CASES}?attention={queue}").json()["results"]
+        assert [row["id"] for row in matching_cases] == [case_id]
+        assert env["counselor2_client"].get(DASHBOARD).json()[counter] == 0
+        assert env["counselor2_client"].get(f"{CASES}?attention={queue}").json()["results"] == []
+
+    closed = json_post(client, f"{CASES}{case_id}/close/", {"closure_reason": "GOALS_MET"})
+    assert closed.status_code == 200
+    assert client.get(DASHBOARD).json()["due_activities"] == 0
+    assert client.get(DASHBOARD).json()["waiting_teacher_response"] == 0
+    assert client.get(f"{CASES}?attention=due").json()["results"] == []
+    assert client.get(f"{CASES}?attention=teacher").json()["results"] == []

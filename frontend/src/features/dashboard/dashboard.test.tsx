@@ -336,6 +336,11 @@ function mockDashboard(overrides: Record<string, unknown> = {}) {
   });
 }
 
+async function openAnalytics() {
+  const panel = await screen.findByTestId("manager-analytics");
+  await userEvent.click(within(panel).getByText("التحليلات والتقارير"));
+}
+
 describe("لوحة إدارة المدرسة", () => {
   beforeEach(() => {
     queryClient.clear();
@@ -344,6 +349,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("تعرض المؤشرات بوحدتها والمقارنة كما حسبها الخادم", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     expect(await screen.findByTestId("kpi-unexcused-full")).toHaveTextContent("21");
     expect(screen.getByTestId("kpi-excused-full")).toHaveTextContent("8");
@@ -361,6 +367,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("أساس صفري يظهر «جديد» لا نسبة لا نهائية", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const partial = await screen.findByTestId("kpi-partial");
     expect(within(partial).getByTestId("comparison-new")).toHaveTextContent("جديد");
@@ -370,6 +377,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("تعلن الفترة المقارَن بها صراحةً بطولها", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const range = await screen.findByTestId("dashboard-range");
     expect(range).toHaveTextContent("2026-08-13");
@@ -379,10 +387,12 @@ describe("لوحة إدارة المدرسة", () => {
 
   it("تحذر من نقص البيانات حين يكون النقص جوهريًا", async () => {
     mockDashboard();
-    renderApp("/dashboard");
+    const view = renderApp("/dashboard");
+    await openAnalytics();
     await screen.findByTestId("kpi-unexcused-full");
     expect(screen.queryByTestId("completeness-warning")).toBeNull();
 
+    view.unmount();
     queryClient.clear();
     mockDashboard({
       "/dashboard/overview/": {
@@ -401,12 +411,14 @@ describe("لوحة إدارة المدرسة", () => {
       },
     });
     renderApp("/dashboard");
+    await openAnalytics();
     expect(await screen.findByTestId("completeness-warning")).toHaveTextContent("50%");
   });
 
   it("تفصل «المستحق» عن «الصادر» ولا تجمعهما", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const card = await screen.findByTestId("card-warnings");
     expect(within(card).getByTestId("warnings-issued")).toHaveTextContent("5");
@@ -418,6 +430,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("تعرض أعداد الحالات الإرشادية بعد دمج م14 وبلا أي نص إرشادي", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const card = await screen.findByTestId("card-counseling");
     expect(within(card).getByTestId("counseling-open")).toHaveTextContent("7");
@@ -442,6 +455,7 @@ describe("لوحة إدارة المدرسة", () => {
       },
     });
     renderApp("/dashboard");
+    await openAnalytics();
     expect(await screen.findByTestId("counseling-unavailable")).toHaveTextContent(
       "غير مفعّلة",
     );
@@ -450,6 +464,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("تعرض الإحالات كأعداد بلا أي نص وصف", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const card = await screen.findByTestId("card-referrals");
     expect(within(card).getByTestId("referrals-created")).toHaveTextContent("4");
@@ -457,12 +472,12 @@ describe("لوحة إدارة المدرسة", () => {
     expect(card).toHaveTextContent("لا تُعرض في لوحة الإدارة");
   });
 
-  it("تعرض طابور المتابعة بروابط الانتقال وبلا حكم على الطالب", async () => {
+  it("تعرض طابور المتابعة بروابط الانتقال المباشر", async () => {
     mockDashboard();
     renderApp("/dashboard");
 
     const section = await screen.findByTestId("attention-section");
-    expect(section).toHaveTextContent("ليست تصنيفًا للطلاب");
+    expect(section).toHaveTextContent("افتح المهمة مباشرة من القائمة");
     // ترويسة القسم تظهر قبل وصول البيانات — ننتظر العدّاد نفسه
     expect(await screen.findByTestId("attention-count-attendance_overdue")).toHaveTextContent(
       "1",
@@ -475,6 +490,25 @@ describe("لوحة إدارة المدرسة", () => {
     );
   });
 
+  it("يعرض عودة استحقاق الإنذار مع رابط الطالب بعد إلغاء العذر", async () => {
+    const target = "/warnings?student=5&warning_type=UNEXCUSED_FULL_DAY_ABSENCE";
+    mockDashboard({
+      "/dashboard/attention/": { body: {
+        ...ATTENTION,
+        items: [ATTENTION.items[0], {
+          ...ATTENTION.items[1],
+          reason_code: "WARNING_RESTORED_AFTER_EXCUSE_CANCELLATION",
+          display_text: "محمد أحمد — عاد استحقاق LEVEL_1 بعد إلغاء العذر",
+          target_url: target,
+        }],
+      } },
+    });
+    renderApp("/dashboard");
+    const row = await screen.findByTestId("attention-item-WARNING_DUE-5");
+    expect(row).toHaveTextContent("عاد استحقاق الإنذار الأول بعد إلغاء العذر");
+    expect(within(row).getByRole("link", { name: "فتح استحقاق الطالب" })).toHaveAttribute("href", target);
+  });
+
   it("تعرض حالة المدرسة والحصة بتغطية واضحة بدل دمج الطلاب غير المحضّرين", async () => {
     mockDashboard();
     renderApp("/dashboard");
@@ -482,13 +516,36 @@ describe("لوحة إدارة المدرسة", () => {
     await screen.findByTestId("school-today-status-card");
     expect(screen.getByTestId("school-daily-present")).toHaveTextContent("297");
     expect(screen.getByTestId("school-daily-absent")).toHaveTextContent("23");
-    expect(screen.getByTestId("school-partial-absence")).toHaveTextContent("14");
+    expect(screen.queryByTestId("school-partial-absence")).not.toBeInTheDocument();
     expect(screen.getByTestId("school-current-leave")).toHaveTextContent("5");
     expect(screen.getByTestId("school-current-period-line")).toHaveTextContent("250 حاضرًا");
     expect(screen.getByTestId("school-current-period-line")).toHaveTextContent("18 غائبًا عن الحصة");
     expect(screen.getByTestId("school-current-period-line")).toHaveTextContent("بانتظار تحضير 2 فصل");
     expect(screen.getByTestId("school-population-line")).toHaveTextContent("ضمن نطاق تحضير اليوم: 320");
     expect(screen.getByTestId("school-coverage-line")).toHaveTextContent("صُنّف جميع من يشملهم تحضير اليوم");
+  });
+
+  it("تعرض الفصول بلا سجل تحضير منذ بداية اليوم داخل ملخص الحضور", async () => {
+    mockDashboard({
+      "/dashboard/today/": { body: {
+        ...OVERVIEW.today_operations,
+        daily_preparation: { status: "AVAILABLE", sections_without_records: [
+          { section_id: 7, grade_name: "الثاني الثانوي", section_name: "ب", department: "المسار العام" },
+        ] },
+      } },
+    });
+    renderApp("/dashboard");
+
+    const summary = await screen.findByTestId("school-today-status-card");
+    expect(Array.from(within(summary).getByTestId("vice-day-summary").children, (card) => card.getAttribute("data-testid"))).toEqual([
+      "school-daily-present", "school-daily-absent", "school-current-leave",
+    ]);
+    const preparation = await within(summary).findByRole("region", { name: "الفصول بلا سجل تحضير اليوم" });
+    expect(within(preparation).getByLabelText("عدد الفصول 1")).toBeInTheDocument();
+    expect(within(preparation).getByRole("link", { name: "الثاني الثانوي / فصل ب / المسار العام" })).toHaveAttribute(
+      "href",
+      `/attendance/monitoring?date=${OVERVIEW.today_operations.date}&section=7`,
+    );
   });
 
   it("توضح فرق السجل والقيود المعطلة والملخص المفقود للمدير", async () => {
@@ -519,17 +576,17 @@ describe("لوحة إدارة المدرسة", () => {
     expect(screen.getByTestId("school-missing-summary")).toHaveTextContent("ملخص الحضور اليومي مفقود: 1");
     expect(screen.queryByTestId("school-awaiting-preparation")).not.toBeInTheDocument();
     expect(screen.getByTestId("school-unrecorded-link")).toHaveAttribute(
-      "href", "/attendance/analytics?tab=daily&status=UNDETERMINED",
+      "href", "/attendance/analytics?tab=daily&status=UNDETERMINED&date=2026-08-19",
     );
   });
 
-  it("تعرض الغائب الكامل والغياب الجزئي من التحاضير المعتمدة", async () => {
+  it("تعرض الغائب الكامل من التحاضير المعتمدة من دون بطاقة غياب جزئي للمدير", async () => {
     mockDashboard();
     renderApp("/dashboard");
 
     const card = await screen.findByTestId("school-today-status-card");
     expect(screen.getByTestId("school-daily-absent")).toHaveTextContent("23");
-    expect(screen.getByTestId("school-partial-absence")).toHaveTextContent("14");
+    expect(screen.queryByTestId("school-partial-absence")).not.toBeInTheDocument();
     expect(card).toHaveTextContent("حضور واحد في أي حصة يجعل الطالب حاضرًا");
   });
 
@@ -576,10 +633,11 @@ describe("لوحة إدارة المدرسة", () => {
     expect(await within(managerView.container).findByTestId("school-today-status-card")).toBeInTheDocument();
     expect(screen.queryByTestId("role-workspace")).not.toBeInTheDocument();
     const managerQuickActions = screen.getByRole("navigation", { name: "إجراءات سريعة" });
-    expect(within(managerQuickActions).getAllByRole("link")).toHaveLength(3);
+    expect(within(managerQuickActions).getAllByRole("link")).toHaveLength(4);
     expect(within(managerQuickActions).getByRole("link", { name: "متابعة التحضير" })).toBeInTheDocument();
+    expect(within(managerQuickActions).getByRole("link", { name: "مهام المدرسة" })).toHaveAttribute("href", "/school/tasks");
     expect(within(managerQuickActions).getByRole("link", { name: "فريق المدرسة" })).toBeInTheDocument();
-    expect(within(managerQuickActions).getByRole("link", { name: "إعدادات المدرسة" })).toBeInTheDocument();
+    expect(within(managerQuickActions).getByRole("link", { name: "متابعة الإحالات" })).toHaveAttribute("href", "/referrals");
     expect(screen.getByTestId("manager-analytics")).not.toHaveAttribute("open");
     expect(screen.getByTestId("additional-navigation")).not.toHaveAttribute("open");
     managerView.unmount();
@@ -591,8 +649,9 @@ describe("لوحة إدارة المدرسة", () => {
     const vicePrincipalWorkspace = await screen.findByTestId("role-workspace");
     expect(vicePrincipalWorkspace).toHaveAttribute("data-role", "VICE_PRINCIPAL");
     expect(vicePrincipalWorkspace).toHaveTextContent("محطة عمل الوكيل");
-    expect(within(vicePrincipalWorkspace).getByRole("link", { name: /معالجة التحضير المتأخر/ })).toHaveAttribute("href", "/attendance/monitoring");
+    expect(within(vicePrincipalWorkspace).getByRole("link", { name: /معالجة التحضير المتأخر/ })).toHaveAttribute("href", "/attendance/monitoring?status=OVERDUE_OPEN");
     expect(within(vicePrincipalWorkspace).getByRole("link", { name: "مراجعة الأعذار" })).toHaveAttribute("href", "/excuses");
+    expect(within(vicePrincipalWorkspace).getByRole("link", { name: "طلبات أولياء الأمور" })).toHaveAttribute("href", "/parent-management?tab=requests");
     expect(within(vicePrincipalWorkspace).getByRole("link", { name: "استئذان طالب" })).toHaveAttribute("href", "/student-leaves");
 
     const additionalNavigation = screen.getByTestId("additional-navigation");
@@ -605,7 +664,10 @@ describe("لوحة إدارة المدرسة", () => {
     expect(screen.queryByTestId("daily-attendance-card")).not.toBeInTheDocument();
     expect(screen.queryByTestId("live-school-attendance")).not.toBeInTheDocument();
     expect(screen.getByTestId("manager-analytics")).not.toHaveAttribute("open");
-    expect(screen.getByTestId("dashboard-preset")).toBeInTheDocument();
+    expect(screen.queryByTestId("dashboard-preset")).not.toBeInTheDocument();
+    expect(calls.some((call) => call.url.includes("/dashboard/overview/"))).toBe(false);
+    await userEvent.click(within(screen.getByTestId("manager-analytics")).getByText("التحليلات والتقارير"));
+    expect(await screen.findByTestId("dashboard-preset")).toBeInTheDocument();
     expect(screen.getByText("اتجاه الغياب")).toBeInTheDocument();
     expect(screen.getByText("الفصول الأكثر احتياجًا للمتابعة")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "ما يحتاج تدخلك" })).toBeInTheDocument();
@@ -614,6 +676,18 @@ describe("لوحة إدارة المدرسة", () => {
     expect(calls.some((call) => call.url.includes("/dashboard/attendance-trend/"))).toBe(true);
     expect(calls.some((call) => call.url.includes("/dashboard/sections/"))).toBe(true);
     expect(calls.some((call) => call.url.includes("/staff/"))).toBe(false);
+  });
+
+  it("shows an actionable retry when the deputy attendance feed fails", async () => {
+    mockDashboard({
+      "/auth/me/": { body: roleMe(["VICE_PRINCIPAL"]) },
+      "/dashboard/today/": { status: 500, body: { code: "OPERATION_ERROR", message: "تعذر تحميل الحضور", details: {} } },
+    });
+    renderApp("/dashboard");
+    const workspace = await screen.findByTestId("role-workspace");
+    expect(await within(workspace).findByRole("button", { name: "إعادة محاولة تحديث الحضور" })).toBeEnabled();
+    expect(within(workspace).queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("attention-items")).toBeInTheDocument();
   });
 
   it("تبدأ رحلة الإعداد بالعام الدراسي وتعطّل الخطوات التابعة مع سبب واضح", async () => {
@@ -697,6 +771,30 @@ describe("لوحة إدارة المدرسة", () => {
     expect(screen.getByTestId("today-card")).toBeInTheDocument();
   });
 
+  it("يبدأ المدير بالحضور والأولويات ويحمّل تحضير الحصص عند فتح التفاصيل", async () => {
+    const { calls } = mockDashboard({
+      "/attendance/preparation/today/": { body: { date: "2026-09-12", is_school_day: false, periods: [] } },
+    });
+    renderApp("/dashboard");
+
+    const layout = await screen.findByTestId("manager-operational-layout");
+    await within(layout).findByTestId("school-today-status-card");
+    expect(within(layout).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      "ملخص الحضور اليوم",
+      "ما يحتاج تدخلك",
+      "التشغيل المباشر",
+    ]);
+    expect(await screen.findByRole("link", { name: /للمتابعة/ })).toHaveAttribute("href", "#manager-dashboard-priorities");
+    expect(await within(layout).findByText(/بلغ عتبة الإنذار الأول/)).toBeVisible();
+    expect(calls.some(({ url }) => url.includes("/attendance/preparation/today/"))).toBe(false);
+    expect(screen.getByTestId("manager-analytics")).not.toHaveAttribute("open");
+
+    await userEvent.click(screen.getByText("تحضير الحصص اليوم"));
+    expect(await screen.findByText("لا توجد حصص تحضير مجدولة لهذا اليوم.")).toBeVisible();
+    await userEvent.click(screen.getByText("تحضير الحصص اليوم"));
+    await waitFor(() => expect(screen.queryByTestId("preparation-today-card")).not.toBeInTheDocument());
+  });
+
   it("تعرض للمدير والوكيل الحضور والغياب الكامل والجزئي بالدلالة نفسها", async () => {
     const scenario = {
       ...OVERVIEW.today_operations,
@@ -735,7 +833,11 @@ describe("لوحة إدارة المدرسة", () => {
       const card = await screen.findByTestId("school-today-status-card");
       expect(within(card).getByTestId("school-daily-present")).toHaveTextContent("500");
       expect(within(card).getByTestId("school-daily-absent")).toHaveTextContent("300");
-      expect(within(card).getByTestId("school-partial-absence")).toHaveTextContent("80");
+      if (role === "VICE_PRINCIPAL") {
+        expect(within(card).getByTestId("school-partial-absence")).toHaveTextContent("80");
+      } else {
+        expect(within(card).queryByTestId("school-partial-absence")).not.toBeInTheDocument();
+      }
       expect(within(card).getByTestId("school-current-leave")).toHaveTextContent("50");
       expect(within(card).getByTestId("school-current-period-line")).toHaveTextContent("420 حاضرًا");
       expect(within(card).getByTestId("school-current-period-line")).toHaveTextContent("330 غائبًا عن الحصة");
@@ -749,6 +851,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("ترسم الاتجاه بنقطة لكل يوم مع جدول مكافئ", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const chart = await screen.findByTestId("trend-chart");
     expect(chart).toHaveAttribute("data-points", "3");
@@ -757,9 +860,31 @@ describe("لوحة إدارة المدرسة", () => {
     expect(within(table).getByText("2026-08-18")).toBeInTheDocument();
   });
 
+  it("يؤجل التحليلات المغلقة ويحدّث الرسم والجدول عند طلب التحديث", async () => {
+    const { calls } = mockDashboard();
+    renderApp("/dashboard");
+    await screen.findByTestId("school-today-status-card");
+    const requests = (endpoint: string) => calls.filter(({ url }) => url.includes(endpoint)).length;
+    expect(requests("/dashboard/attendance-trend/")).toBe(0);
+    expect(requests("/dashboard/sections/")).toBe(0);
+    await openAnalytics();
+    await screen.findByTestId("trend-chart");
+    await screen.findByTestId("sections-table");
+    const trendCount = requests("/dashboard/attendance-trend/");
+    const sectionsCount = requests("/dashboard/sections/");
+    const refresh = screen.getByRole("button", { name: "تحديث الآن" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    await userEvent.click(refresh);
+    await waitFor(() => {
+      expect(requests("/dashboard/attendance-trend/")).toBeGreaterThan(trendCount);
+      expect(requests("/dashboard/sections/")).toBeGreaterThan(sectionsCount);
+    });
+  });
+
   it("تخفي سلسلة عند إطفائها من المفتاح", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
     await screen.findByTestId("trend-chart");
 
     expect(screen.getByTestId("trend-series-morning_late")).toBeInTheDocument();
@@ -772,13 +897,15 @@ describe("لوحة إدارة المدرسة", () => {
       "/dashboard/attendance-trend/": { body: { ...TREND, granularity: "WEEK" } },
     });
     renderApp("/dashboard");
+    await openAnalytics();
     expect(await screen.findByTestId("trend-aggregated")).toHaveTextContent("أسبوعيًا");
   });
 
   it("تمرر فلاتر الفترة والفصل إلى الخادم ولا تحسبها محليًا", async () => {
     const { calls } = mockDashboard();
     renderApp("/dashboard");
-    await screen.findByTestId("kpi-unexcused-full");
+    await openAnalytics();
+    await within(screen.getByTestId("dashboard-section")).findByRole("option", { name: /الأول الثانوي/ });
 
     await userEvent.selectOptions(screen.getByTestId("dashboard-preset"), "THIS_MONTH");
     await userEvent.selectOptions(screen.getByTestId("dashboard-section"), "3");
@@ -792,7 +919,8 @@ describe("لوحة إدارة المدرسة", () => {
   it("اختيار صف يصفّر الفصل حتى لا يُرسل فصل من صف آخر", async () => {
     mockDashboard();
     renderApp("/dashboard");
-    await screen.findByTestId("kpi-unexcused-full");
+    await openAnalytics();
+    await within(screen.getByTestId("dashboard-section")).findByRole("option", { name: /الأول الثانوي/ });
 
     await userEvent.selectOptions(screen.getByTestId("dashboard-section"), "3");
     expect(screen.getByTestId("dashboard-section")).toHaveValue("3");
@@ -806,6 +934,7 @@ describe("لوحة إدارة المدرسة", () => {
   it("تعرض جدول الفصول بترتيب وصفي مع تنويه عدم عدالة المقارنة المباشرة", async () => {
     mockDashboard();
     renderApp("/dashboard");
+    await openAnalytics();
 
     const table = await screen.findByTestId("sections-table");
     expect(within(table).getByTestId("section-row-3")).toHaveTextContent("13");
@@ -824,6 +953,7 @@ describe("لوحة إدارة المدرسة", () => {
       },
     });
     renderApp("/dashboard");
+    await openAnalytics();
     expect(await screen.findByText("تاريخ البداية بعد تاريخ النهاية.")).toBeInTheDocument();
     expect(screen.queryByTestId("dashboard-kpis")).toBeNull();
   });

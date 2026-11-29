@@ -36,7 +36,7 @@ export interface PlatformAccount {
 
 export interface PlatformTeamResponse {
   members: PlatformTeamMember[];
-  roles: { value: PlatformStaffRole; label: string }[];
+  roles: { value: PlatformStaffRole; label: string; capabilities?: PlatformCapability[] }[];
 }
 
 export interface PlatformCredentialResponse {
@@ -177,6 +177,7 @@ export interface SubscriptionHistory {
 export interface SubscriptionEvent {
   id: number;
   event_type: string;
+  event_label?: string;
   reason: string;
   metadata: Record<string, unknown>;
   created_at: string;
@@ -190,16 +191,19 @@ export interface Overview {
     active_staff: number;
     active_devices: number;
   };
+  expiring_soon_count?: number;
   expiring_soon: {
     school_id: number;
     school_name: string;
     plan: string;
+    plan_name?: string;
     ends_at: string;
     days_remaining: number;
   }[];
 }
 
 export interface SchoolFilters {
+  page?: number;
   search?: string;
   status?: string;
   plan?: string;
@@ -226,7 +230,7 @@ export interface CreateSchoolInput {
   plan_id?: number;
   subscription_mode: "TRIAL" | "ACTIVE";
   trial_days?: number | null;
-  months?: number;
+  months?: number | null;
 }
 
 export interface CreateSchoolResponse extends SchoolRow {
@@ -297,6 +301,7 @@ export const changePlatformPassword = (body: {
 
 export const getPlatformSchools = (filters: SchoolFilters = {}, signal?: AbortSignal) => {
   const query = new URLSearchParams();
+  if (filters.page && filters.page > 1) query.set("page", String(filters.page));
   if (filters.search) query.set("search", filters.search);
   if (filters.status) query.set("status", filters.status);
   if (filters.plan) query.set("plan", filters.plan);
@@ -381,7 +386,7 @@ export const runSubscriptionAction = (
   action: string,
   body: Record<string, unknown>,
 ) =>
-  apiRequest<SubscriptionRow>(`/platform/schools/${schoolId}/subscription/${action}/`, {
+  apiRequest<SubscriptionRow & { subscription?: SubscriptionState }>(`/platform/schools/${schoolId}/subscription/${action}/`, {
     method: "POST",
     body,
   });

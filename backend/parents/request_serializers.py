@@ -20,6 +20,17 @@ class NotificationQuerySerializer(PaginationQuerySerializer):
     relation_id = serializers.IntegerField(min_value=1, required=False)
 
 
+class ParentRequestsQuerySerializer(PaginationQuerySerializer):
+    relation_id = serializers.IntegerField(min_value=1, required=False)
+    school_id = serializers.IntegerField(min_value=1, required=False)
+
+
+class StaffRequestsQuerySerializer(PaginationQuerySerializer):
+    stage = serializers.ChoiceField(choices=["PENDING", "FOLLOW_UP", "CLOSED"], required=False)
+    type = serializers.ChoiceField(choices=["EXCUSE", "CORRECTION"], required=False)
+    search = serializers.CharField(max_length=100, allow_blank=True, required=False)
+
+
 class AttachmentOutputSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     filename = serializers.CharField()
@@ -33,10 +44,13 @@ class TargetOutputSerializer(serializers.Serializer):
 
 
 class ExcuseOutputSerializer(serializers.Serializer):
+    can_submit = serializers.BooleanField(required=False)
     id = serializers.IntegerField()
     type = serializers.ChoiceField(choices=["EXCUSE"])
     relation_id = serializers.IntegerField()
     student_id = serializers.IntegerField()
+    student_name = serializers.CharField(required=False)
+    school_name = serializers.CharField(required=False)
     status = serializers.ChoiceField(
         choices=["PENDING", "NEEDS_INFO", "APPROVED", "REJECTED", "CANCELLED"]
     )
@@ -44,17 +58,23 @@ class ExcuseOutputSerializer(serializers.Serializer):
     notes = serializers.CharField(allow_blank=True)
     targets = TargetOutputSerializer(many=True)
     decision_note = serializers.CharField(allow_blank=True)
+    reviewed_at = serializers.DateTimeField(allow_null=True)
     administrative_excuse_id = serializers.IntegerField(allow_null=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+    attachment_pending = serializers.BooleanField()
+    attachment_upload_token = serializers.UUIDField(allow_null=True, required=False)
     attachments = AttachmentOutputSerializer(many=True)
 
 
 class CorrectionOutputSerializer(serializers.Serializer):
+    can_submit = serializers.BooleanField(required=False)
     id = serializers.IntegerField()
     type = serializers.ChoiceField(choices=["CORRECTION"])
     relation_id = serializers.IntegerField()
     student_id = serializers.IntegerField()
+    student_name = serializers.CharField(required=False)
+    school_name = serializers.CharField(required=False)
     session_id = serializers.IntegerField()
     attendance_date = serializers.DateField()
     period_sequence = serializers.IntegerField()
@@ -64,6 +84,7 @@ class CorrectionOutputSerializer(serializers.Serializer):
     )
     reason = serializers.CharField()
     decision_note = serializers.CharField(allow_blank=True)
+    reviewed_at = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
 
@@ -71,11 +92,13 @@ class CorrectionOutputSerializer(serializers.Serializer):
 class StaffExcuseOutputSerializer(ExcuseOutputSerializer):
     student_name = serializers.CharField()
     requester_name = serializers.CharField(allow_blank=True)
+    is_own_request = serializers.BooleanField()
 
 
 class StaffCorrectionOutputSerializer(CorrectionOutputSerializer):
     student_name = serializers.CharField()
     requester_name = serializers.CharField(allow_blank=True)
+    is_own_request = serializers.BooleanField()
 
 
 class DocumentOutputSerializer(serializers.Serializer):
@@ -138,6 +161,8 @@ class NotificationOutputSerializer(serializers.Serializer):
     student_name = serializers.CharField(allow_null=True)
     school_name = serializers.CharField(allow_null=True)
     kind = serializers.CharField()
+    excuse_request_id = serializers.IntegerField(allow_null=True)
+    correction_request_id = serializers.IntegerField(allow_null=True)
     title = serializers.CharField()
     body = serializers.CharField(allow_blank=True)
     state = serializers.ChoiceField(choices=["NEW", "READ", "NEEDS_ACTION", "ACTION_COMPLETED"])
@@ -189,7 +214,25 @@ class NotificationPageOutputSerializer(PageOutputSerializer):
     items = NotificationOutputSerializer(many=True)
 
 
+class RequestFilterSchoolSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class RequestFilterChildSerializer(serializers.Serializer):
+    relation_id = serializers.IntegerField()
+    student_name = serializers.CharField()
+    school_id = serializers.IntegerField()
+    school_name = serializers.CharField()
+
+
+class RequestFiltersSerializer(serializers.Serializer):
+    schools = RequestFilterSchoolSerializer(many=True)
+    children = RequestFilterChildSerializer(many=True)
+
+
 class ParentRequestsPageOutputSerializer(PageOutputSerializer):
+    filters = RequestFiltersSerializer()
     items = PolymorphicProxySerializer(
         component_name="ParentRequestItem",
         serializers={"EXCUSE": ExcuseOutputSerializer, "CORRECTION": CorrectionOutputSerializer},
@@ -198,15 +241,27 @@ class ParentRequestsPageOutputSerializer(PageOutputSerializer):
     )
 
 
-class StaffRequestsPageOutputSerializer(PageOutputSerializer):
-    excuses = StaffExcuseOutputSerializer(many=True)
-    corrections = StaffCorrectionOutputSerializer(many=True)
-    items = PolymorphicProxySerializer(
+class StaffRequestSummarySerializer(serializers.Serializer):
+    pending = serializers.IntegerField()
+    follow_up = serializers.IntegerField()
+    closed = serializers.IntegerField()
+    total = serializers.IntegerField()
+
+
+def staff_request_item_schema(*, many=False):
+    return PolymorphicProxySerializer(
         component_name="StaffParentRequestItem",
         serializers={
             "EXCUSE": StaffExcuseOutputSerializer,
             "CORRECTION": StaffCorrectionOutputSerializer,
         },
         resource_type_field_name="type",
-        many=True,
+        many=many,
     )
+
+
+class StaffRequestsPageOutputSerializer(PageOutputSerializer):
+    summary = StaffRequestSummarySerializer()
+    excuses = StaffExcuseOutputSerializer(many=True)
+    corrections = StaffCorrectionOutputSerializer(many=True)
+    items = staff_request_item_schema(many=True)

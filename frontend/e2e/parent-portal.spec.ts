@@ -13,6 +13,7 @@ interface FixtureSchool {
   student_name: string;
   identifier: string;
   staff_mobile: string;
+  deputy_mobile?: string;
   registration_path: string;
   draft_session_id?: number;
   absent_session_id?: number;
@@ -42,11 +43,31 @@ async function signIn(context: APIRequestContext, mobile: string) {
   await context.get("/api/v1/auth/csrf/");
   expect((await post(context, "/auth/login/", { mobile, password })).status()).toBe(200);
 }
-async function registerOnPage(page: Page, school: FixtureSchool, mobile: string, identifier = school.identifier) {
+async function signInOnPage(page: Page, mobile: string) {
+  await page.goto("/login");
+  await page.getByLabel("رقم الجوال", { exact: true }).fill(mobile);
+  await page.getByLabel("كلمة المرور", { exact: true }).fill(password!);
+  const login = page.waitForResponse((response) =>
+    response.url().endsWith("/api/v1/auth/login/") && response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "تسجيل الدخول", exact: true }).click();
+  expect((await login).status()).toBe(200);
+  await expect(page).not.toHaveURL(/\/login(?:\?|$)/);
+}
+async function registerOnPage(page: Page, school: FixtureSchool, mobile: string, options: {
+  identifier?: string;
+  signedIn?: boolean;
+} = {}) {
   await page.goto(school.registration_path);
   await page.getByLabel("اسم ولي الأمر", { exact: true }).fill("ولي اختبار الأسرة");
-  await page.getByLabel("رقم الجوال", { exact: true }).fill(mobile);
-  await page.getByLabel("معرف الطالب المسجل لدى المدرسة").fill(identifier);
+  const mobileField = page.getByLabel("رقم الجوال", { exact: true });
+  if (options.signedIn) {
+    await expect(mobileField).not.toBeEditable();
+    await expect(mobileField).toHaveValue(mobile);
+  } else {
+    await mobileField.fill(mobile);
+  }
+  await page.getByLabel("معرف الطالب المسجل لدى المدرسة").fill(options.identifier ?? school.identifier);
   await page.getByRole("button", { name: "تقديم طلب تسجيل", exact: true }).click();
   await expect(page.getByText("تم استلام طلبك، وستقوم المدرسة بمراجعته.")).toBeVisible();
   await expect(page.getByText(school.student_name, { exact: true })).toHaveCount(0);
@@ -101,6 +122,8 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     storageState: await staffA.storageState(),
   });
   const staffPage = await staffBrowser.newPage();
+  const deputyBrowser = await browser.newContext({ baseURL: FRONTEND_URL });
+  const deputyPage = await deputyBrowser.newPage();
   const consoleErrors: string[] = [];
   page.on("pageerror", (error) => consoleErrors.push(error.message));
   try {
@@ -155,7 +178,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
       await page.request.get("/api/v1/auth/me/")
     ).json()) as { id: number; memberships: unknown[] };
     expect(meFirst.memberships).toHaveLength(0);
-    await registerOnPage(page, schoolB, fixture.parent_mobile);
+    await registerOnPage(page, schoolB, fixture.parent_mobile, { signedIn: true });
     const registrations = (await (
       await staffB.get("/api/v1/staff/parents/registrations/")
     ).json()) as { results: Array<{ id: number }> };
@@ -192,7 +215,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
       await page.request.get("/api/v1/auth/me/")
     ).json()) as { id: number };
     expect(meSecond.id).toBe(meFirst.id);
-    await registerOnPage(page, schoolC, fixture.parent_mobile);
+    await registerOnPage(page, schoolC, fixture.parent_mobile, { signedIn: true });
     const thirdQueue = (await (await staffC.get("/api/v1/staff/parents/registrations/?status=PENDING")).json()) as { results: Array<{ id: number }> };
     const thirdApproval = await post(staffC, `/staff/parents/registrations/${thirdQueue.results[0]?.id}/decision/`, { decision: "APPROVE", student_id: schoolC.student_id, verification_note: "تحقق حضوري مستقل في المدرسة الثالثة الاصطناعية", delivery: "MANUAL", contact_bound: true });
     expect(thirdApproval.status()).toBe(200);
@@ -200,6 +223,10 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     await page.getByRole("button", { name: "ربط الابن بحسابي" }).click();
     await expect(page.getByRole("heading", { name: schoolC.student_name, exact: true })).toBeVisible();
     expect((await (await page.request.get("/api/v1/auth/me/")).json()).id).toBe(meFirst.id);
+    await page.getByRole("button", { name: "تسجيل الخروج" }).click();
+    await expect(page).toHaveURL(/\/login(?:\?|$)/);
+    await signInOnPage(page, fixture.parent_mobile);
+    await expect(page).toHaveURL(/\/parent\/?$/);
     const children = (await (
       await page.request.get("/api/v1/parent/children/")
     ).json()) as {
@@ -220,7 +247,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     const thirdChild = page.locator("article").filter({
       has: page.getByRole("heading", { name: schoolC.student_name, exact: true }),
     });
-    await expect(thirdChild.getByText("اليوم غير مكتمل", { exact: true })).toBeVisible();
+    await expect(thirdChild.getByText("لم يُعتمد سجل الحضور لأي حصة بعد", { exact: true })).toBeVisible();
     await page
       .getByRole("link", { name: `تنبيهات وإجراءات ${schoolA.student_name}` })
       .click();
@@ -244,12 +271,12 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     const firstPeriod = page.locator("li").filter({
       has: page.getByRole("heading", { name: "الحصة 1", exact: true }),
     });
-    await expect(firstPeriod).toContainText("بانتظار اعتماد التحضير");
+    await expect(firstPeriod).toContainText("بانتظار اعتماد الحضور");
     const dayHeader = page.locator("header").filter({
       has: page.getByRole("heading", { name: schoolA.student_name, exact: true }),
     });
     await expect(dayHeader.getByText("غائب", { exact: true })).toBeVisible();
-    await expect(page.getByText("لم يعتمد تحضير اليوم", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("بانتظار أول حصة معتمدة", { exact: true })).toHaveCount(0);
     await expect(page.getByText("تأخر صباحي محتسب: 7 دقيقة")).toBeVisible();
     await page.getByRole("tab", { name: "سجل المواظبة" }).click();
     await expect(
@@ -323,25 +350,56 @@ test("real parent lifecycle across schools, attendance, requests and private pub
       path: resolve(process.env.PARENT_E2E_SCREENSHOT_DIR ?? "../artifacts", "parent-portal-desktop.png"),
       fullPage: true,
     });
-    await page.getByRole("tab", { name: "تقديم طلب" }).click();
+    await page.getByRole("button", { name: "تقديم عذر لهذا اليوم" }).click();
+    await expect(page.getByRole("tab", { name: "تقديم طلب" })).toBeFocused();
     await page.getByLabel("نطاق العذر").selectOption("1");
     await page
       .getByLabel("سبب العذر", { exact: true })
       .fill("تقرير طبي لتغطية الحصة الأولى في اختبار الأسرة");
     await page.getByRole("button", { name: "إرسال طلب العذر" }).click();
     await expect(page.getByText(/تم إرسال طلب العذر #/)).toBeVisible();
-    const requests = (await (
-      await page.request.get("/api/v1/parent/requests/")
-    ).json()) as { items: Array<{ id: number; type: string }> };
-    const excuse = requests.items.find((request) => request.type === "EXCUSE");
-    expect(
-      (
-        await post(staffA, `/staff/parents/excuses/${excuse?.id}/decision/`, {
-          decision: "APPROVED",
-          note: "تم التحقق من المستند الطبي في الاختبار",
-        })
-      ).status(),
-    ).toBe(200);
+    await page.getByRole("link", { name: "متابعة حالة الطلب" }).click();
+    await expect(page.getByText("بانتظار مراجعة المدرسة", { exact: true })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("relation_id")).toBe(String(relationA));
+    const excuseId = new URL(page.url()).searchParams.get("excuse_id");
+    expect(excuseId).toMatch(/^\d+$/);
+    await expect(page.getByRole("heading", { name: `طلب العذر #${excuseId}` }).locator("bdi"))
+      .toHaveAttribute("dir", "ltr");
+    if (!schoolA.deputy_mobile) throw new Error("Recreate the parent fixture with its isolated deputy account.");
+    await signInOnPage(deputyPage, schoolA.deputy_mobile);
+    const deputyIdentity = await (await deputyPage.request.get("/api/v1/auth/me/")).json();
+    expect(deputyIdentity.roles).toEqual(["VICE_PRINCIPAL"]);
+    await deputyPage.goto("/parent-management");
+    await deputyPage.getByRole("button", { name: "طلبات الأسرة", exact: true }).click();
+    const staffExcuse = deputyPage.getByRole("article").filter({ hasText: `عذر #${excuseId}` });
+    await expect(staffExcuse).toContainText(schoolA.student_name);
+    await expect(staffExcuse).toContainText("تقرير طبي لتغطية الحصة الأولى في اختبار الأسرة");
+    await staffExcuse.getByRole("button", { name: "مراجعة طلب الأسرة" }).click();
+    const review = deputyPage.getByRole("dialog", { name: `طلب العذر #${excuseId}` });
+    await review.getByLabel("قرار الطلب").selectOption("APPROVED");
+    const note = "تم التحقق من المستند الطبي في الاختبار";
+    await review.getByLabel("سبب القرار ورد المدرسة").fill(note);
+    await review.getByRole("button", { name: "حفظ قرار الطلب" }).click();
+    await expect(review.getByText("تم حفظ القرار")).toBeVisible();
+    await test.info().attach("قرار الوكيل", { body: await deputyPage.screenshot(), contentType: "image/png" });
+    await page.getByRole("button", { name: "تحديث الحالة" }).click();
+    await expect(page.getByText("معتمد", { exact: true })).toBeVisible();
+    await expect(page.getByText(note, { exact: true })).toBeVisible();
+    const reviewedAt = page.getByText(/^آخر مراجعة/).locator("time");
+    await expect(reviewedAt).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
+    for (const width of [375, 768, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(page.getByText(note, { exact: true })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (width === 375 || width === 1440) {
+        await test.info().attach(`نتيجة العذر عند ${width}px`, { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
+      }
+    }
+    await page.goto(`/parent/notifications?relation_id=${relationA}`);
+    const decisionNotice = page.getByRole("article").filter({ hasText: "اعتُمد طلب العذر" });
+    await expect(decisionNotice).toContainText(note);
+    await decisionNotice.getByRole("link", { name: `عرض طلب العذر #${excuseId}` }).click();
+    await expect(page.getByText(note, { exact: true })).toBeVisible();
     let facts = (await (
       await page.request.get(`/api/v1/parent/children/${relationA}/`)
     ).json()) as {
@@ -350,6 +408,10 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     expect(facts.periods.find((period) => period.sequence === 1)).toMatchObject(
       { status: "ABSENT", excused: true },
     );
+    await page.goto(`/parent/children/${relationA}`);
+    await expect(page.getByText("غائب بعذر", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "تقديم طلب" }).click();
+    await page.getByRole("button", { name: "مراجعة تسجيل الحضور" }).click();
     await page
       .getByLabel("حصة الغياب المطلوب مراجعتها")
       .selectOption(String(schoolA.absent_session_id));
@@ -360,6 +422,12 @@ test("real parent lifecycle across schools, attendance, requests and private pub
       .getByRole("button", { name: "طلب مراجعة الحضور", exact: true })
       .click();
     await expect(page.getByText(/تم إرسال طلب المراجعة #/)).toBeVisible();
+    await page.getByRole("link", { name: "متابعة حالة الطلب" }).click();
+    await page.getByRole("button", { name: "إلغاء طلب المراجعة" }).click();
+    const cancelReview = page.getByRole("dialog", { name: "تأكيد إلغاء الطلب" });
+    await cancelReview.getByRole("button", { name: "الاحتفاظ بالطلب" }).click();
+    await expect(cancelReview).toHaveCount(0);
+    await expect(page.getByText("بانتظار مراجعة المدرسة", { exact: true })).toBeVisible();
     const schoolRequests = (await (
       await staffA.get("/api/v1/staff/parents/requests/")
     ).json()) as {
@@ -387,7 +455,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     );
     await page.goto(`/parent/children/${relationA}`);
     await expect(
-      dayHeader.getByText("حاضر مع غياب جزئي", { exact: true }),
+      dayHeader.getByText("حضر بعض الحصص وغاب عن بعضها", { exact: true }),
     ).toBeVisible();
     await page.getByRole("tab", { name: "سجل المواظبة" }).click();
     await expect(
@@ -518,6 +586,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     ).toHaveCount(0);
     expect(consoleErrors).toEqual([]);
   } finally {
+    await deputyBrowser.close();
     await staffBrowser.close();
     await Promise.all(contexts.map((context) => context.dispose()));
   }
@@ -533,7 +602,7 @@ test("existing employee activation keeps the same account, password and employme
     const before = await (await existing.get("/api/v1/auth/me/")).json() as { id: number; memberships: unknown[]; active_school: unknown; roles: string[] };
     expect(before.id).toBe(fixture.employee.id);
     expect(before.roles).toContain("TEACHER");
-    await registerOnPage(page, school, fixture.employee.mobile, fixture.employee.identifier);
+    await registerOnPage(page, school, fixture.employee.mobile, { identifier: fixture.employee.identifier });
     const queue = await (await staff.get("/api/v1/staff/parents/registrations/?status=PENDING")).json() as { results: Array<{ id: number }> };
     const approval = await post(staff, `/staff/parents/registrations/${queue.results[0]?.id}/decision/`, { decision: "APPROVE", student_id: fixture.employee.student_id, verification_note: "تحقق حضوري اصطناعي من المعلم ولي الأمر وحسابه الحالي", delivery: "MANUAL", contact_bound: true });
     expect(approval.status()).toBe(200);

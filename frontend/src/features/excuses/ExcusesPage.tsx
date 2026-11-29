@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, CheckCircle2, Clock3, FileCheck2, Filter, Plus, XCircle } from "lucide-react";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { Button } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
@@ -37,7 +38,14 @@ export function ExcusesPage() {
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<ExcuseFilters>({ page: 1 });
   const [creating, setCreating] = useState(false);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedExcuse = Number(searchParams.get("excuse"));
+  const selected = Number.isSafeInteger(requestedExcuse) && requestedExcuse > 0 ? requestedExcuse : null;
+  const setSelected = (id: number | null) => setSearchParams((previous) => {
+    if (id === null) previous.delete("excuse");
+    else previous.set("excuse", String(id));
+    return previous;
+  }, { replace: true });
 
   const canRead = me.data?.roles.some((role) => READ_ROLES.includes(role)) ?? true;
   const canManage = me.data?.roles.some((role) => MANAGE_ROLES.includes(role)) ?? false;
@@ -56,7 +64,7 @@ export function ExcusesPage() {
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "excuses") });
     queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "excuse-kpis") });
-    for (const key of ["student-profile-summary", "dashboard", "reports", "warnings", "documents"]) {
+    for (const key of ["student-profile-summary", "dashboard", "reports", "warnings", "documents", "student-actions"]) {
       queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, key) });
     }
   };
@@ -249,10 +257,14 @@ export function ExcusesPage() {
 
       {selected !== null && (
         <ExcuseDetailCard
+          key={`${schoolId}-${selected}`}
           excuseId={selected}
           canManage={canManage}
           onChanged={refresh}
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            document.querySelector<HTMLButtonElement>(`[data-testid="open-excuse-${selected}"]`)?.focus();
+            setSelected(null);
+          }}
         />
       )}
     </div>

@@ -61,6 +61,8 @@ def _serialize_student(student) -> dict:
         "student_number": student.student_number,
         "status": student.status,
         "guardian_name": student.guardian_name,
+        "guardian_pickup_managed": student.guardian_pickup_managed,
+        "custody_review_required": bool(student.custody_revision),
         "grade": (
             {"id": enrollment.grade.id, "name": enrollment.grade.name} if enrollment else None
         ),
@@ -462,6 +464,7 @@ class SectionDetailView(SchoolScopedAPIView):
 
 
 IMPORT_ERROR_MESSAGES = {
+    "IMPORT_EMPTY_FILE": "لا توجد صفوف بيانات للاستيراد. أضف بيانات الطلاب ثم ارفع الملف.",
     "ACTIVE_ACADEMIC_YEAR_REQUIRED": (
         "تغير العام الدراسي النشط منذ رفع الملف. أعد الاستيراد من جديد."
     ),
@@ -484,6 +487,7 @@ class ImportRowCorrectionSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=200, required=False, trim_whitespace=True)
     section_id = serializers.IntegerField(min_value=1, required=False)
     section_code = serializers.CharField(max_length=50, required=False, trim_whitespace=True)
+    grade_code = serializers.CharField(max_length=50, required=False, trim_whitespace=True)
     department = serializers.CharField(
         max_length=100, required=False, allow_blank=True, trim_whitespace=True
     )
@@ -493,6 +497,8 @@ class ImportRowCorrectionSerializer(serializers.Serializer):
             raise serializers.ValidationError("أرسل تصحيحًا واحدًا على الأقل.")
         if "section_id" in attrs and "section_code" in attrs:
             raise serializers.ValidationError("اختر مصدرًا واحدًا للفصل الصحيح.")
+        if "grade_code" in attrs and "section_code" not in attrs:
+            raise serializers.ValidationError("اختر الصف والفصل معًا.")
         return attrs
 
 
@@ -505,10 +511,12 @@ def _serialize_job(job: StudentImportJob) -> dict:
         "header_row": int(job.summary.get("header_row", 1)),
         "import_format": job.summary.get("import_format", "TABULAR"),
         "source_sheet_count": int(job.summary.get("source_sheet_count", 1)),
+        "source_sheet_names": job.summary.get("source_sheet_names", []),
+        "workbook_sheet_count": job.summary.get("workbook_sheet_count"),
         "detected_rows": int(job.summary.get("detected_rows", 0)),
         "column_mapping": job.column_mapping,
         "suggested_mapping": job.summary.get("suggested_mapping"),
-        "academic_year": {"id": job.academic_year_id},
+        "academic_year": {"id": job.academic_year_id, "name": job.academic_year.name},
         "total_rows": job.total_rows,
         "valid_rows": job.valid_rows,
         "invalid_rows": job.invalid_rows,
@@ -522,6 +530,8 @@ def _serialize_job(job: StudentImportJob) -> dict:
                 "header_row",
                 "import_format",
                 "source_sheet_count",
+                "source_sheet_names",
+                "workbook_sheet_count",
                 "detected_rows",
             )
         },
@@ -538,7 +548,9 @@ class ImportUploadView(SchoolScopedAPIView):
     write_roles = SETTINGS_WRITE_ROLES
 
     def get(self, request: Request) -> Response:
-        jobs = StudentImportJob.objects.filter(school=request.school).order_by("-id")[:20]
+        jobs = StudentImportJob.objects.filter(school=request.school).select_related(
+            "academic_year"
+        ).order_by("-id")[:20]
         return Response([_serialize_job(j) for j in jobs])
 
     def post(self, request: Request) -> Response:
@@ -604,7 +616,14 @@ class ImportJobView(SchoolScopedAPIView):
 
     def get(self, request: Request, job_id: int) -> Response:
         job = get_object_or_404(StudentImportJob, id=job_id, school=request.school)
-        return Response(_serialize_job(job))
+        payload = _serialize_job(job)
+        if job.status == ImportJobStatus.READY_FOR_REVIEW:
+            from subscriptions.usage import student_capacity_preview
+
+            payload["summary"]["student_capacity"] = student_capacity_preview(
+                request.school, adding=job.summary.get("new", 0)
+            )
+        return Response(payload)
 
 
 class ImportProcessView(SchoolScopedAPIView):
@@ -749,6 +768,8 @@ class ImportCommitView(SchoolScopedAPIView):
                 raise ApiError("IMPORT_ALREADY_RUNNING", "الاستيراد قيد التنفيذ حالياً.", 409)
             if job.status != ImportJobStatus.READY_FOR_REVIEW:
                 raise ApiError("IMPORT_NOT_READY", "الاستيراد غير جاهز للاعتماد.", 409)
+            if not job.total_rows:
+                raise ApiError("IMPORT_EMPTY_FILE", IMPORT_ERROR_MESSAGES["IMPORT_EMPTY_FILE"], 409)
             if job.invalid_rows or job.duplicate_rows:
                 raise ApiError(
                     "IMPORT_ROWS_REQUIRE_REVIEW",

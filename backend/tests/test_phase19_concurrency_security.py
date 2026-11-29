@@ -13,6 +13,7 @@ from academics.models import AcademicYear, AcademicYearStatus
 from attendance.models import AttendanceSession
 from common.cache import ResilientRedisCache
 from common.errors import ApiError
+from documents import render_slots
 from documents.services import generation as document_generation
 from excuses.models import AbsenceExcuse, AbsenceExcuseAttachment
 from excuses.services.excuses import add_attachment
@@ -69,8 +70,8 @@ def test_pdf_admission_control_rejects_before_render(monkeypatch, settings):
         called = True
 
     settings.PDF_RENDER_CONCURRENCY = 2
-    monkeypatch.setattr(document_generation.connection, "vendor", "postgresql")
-    monkeypatch.setattr(document_generation.connection, "cursor", Cursor)
+    monkeypatch.setattr(render_slots.connection, "vendor", "postgresql")
+    monkeypatch.setattr(render_slots.connection, "cursor", Cursor)
 
     with pytest.raises(ApiError) as exc:
         document_generation._with_render_slot(render)()
