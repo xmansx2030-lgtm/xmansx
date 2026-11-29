@@ -406,7 +406,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
     await expect(staffExcuse).toContainText(schoolA.student_name);
     await expect(staffExcuse).toContainText("تقرير طبي لتغطية الحصة الأولى في اختبار الأسرة");
     await staffExcuse.getByRole("button", { name: "مراجعة طلب الأسرة" }).click();
-    const review = deputyPage.getByRole("dialog", { name: `طلب العذر #${excuseId}` });
+    const review = deputyPage.getByRole("dialog", { name: `طلب الأسرة #${excuseId}` });
     await review.getByLabel("قرار الطلب").selectOption("APPROVED");
     const note = "تم التحقق من المستند الطبي في الاختبار";
     await review.getByLabel("سبب القرار ورد المدرسة").fill(note);
