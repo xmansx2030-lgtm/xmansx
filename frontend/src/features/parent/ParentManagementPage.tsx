@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, HeartHandshake, RefreshCw, Search } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -1123,13 +1123,14 @@ function FamilyDecision({ selected, onClose }: {
     if (isSuccess) setReviewVersion((version) => version + 1);
   }
 
-  return detail.data ? (
-    <FamilyDecisionForm key={reviewVersion} latestRequest={detail.data}
-      detailError={detail.isError ? detail.error : null} refreshing={detail.isFetching}
-      onRefresh={() => void refreshSelected()} onClose={onClose} />
-  ) : (
-    <Modal title={`طلب الأسرة #${selected.id}`} onClose={onClose}>
-      {detail.isError ? <ErrorState error={detail.error} />
+  const decisionPending = useIsMutating({ mutationKey: [...key, "decision", selected.type, selected.id] }) > 0;
+  return (
+    <Modal title={`طلب الأسرة #${selected.id}`} onClose={() => { if (!decisionPending) onClose(); }}>
+      {detail.data ? (
+        <FamilyDecisionForm key={reviewVersion} latestRequest={detail.data}
+          detailError={detail.isError ? detail.error : null} refreshing={detail.isFetching}
+          onRefresh={() => void refreshSelected()} onClose={onClose} />
+      ) : detail.isError ? <ErrorState error={detail.error} />
         : <PageSkeleton label="جارٍ تحميل معلومات الطلب الحالية" />}
     </Modal>
   );
@@ -1153,6 +1154,7 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
   const [decision, setDecision] = useState("");
   const [note, setNote] = useState("");
   const action = useMutation({
+    mutationKey: [...key, "decision", request.type, request.id],
     mutationFn: () =>
       decideFamilyRequest(
         request.type,
@@ -1175,7 +1177,6 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
   const canDecide = canDecideFamilyRequest(request) && !refreshRequired;
   const latest = action.data ?? request;
   return (
-    <Modal title={`طلب ${request.type === "EXCUSE" ? "العذر" : "مراجعة الحضور"} #${request.id}`} onClose={() => { if (!action.isPending) onClose(); }}>
       <form
         className="space-y-4"
         onSubmit={(event) => {
@@ -1189,19 +1190,20 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
           <div><dt className="text-slate-600">مقدم الطلب</dt><dd>{request.requester_name || "—"}</dd></div>
           <div><dt className="text-slate-600">وقت تقديم الطلب</dt><dd>{dateTime(request.created_at)}</dd></div>
           {latest.reviewed_at && <div><dt className="text-slate-600">آخر مراجعة</dt><dd>{dateTime(latest.reviewed_at)}</dd></div>}
+          {latest.reviewer_name && <div><dt className="text-slate-600">صاحب القرار السابق</dt><dd>{latest.reviewer_name}</dd></div>}
           {request.type === "EXCUSE" && <>
             <div><dt className="text-slate-600">نوع العذر</dt><dd>{REASON_LABELS[request.reason_type]}</dd></div>
             <div className="sm:col-span-2"><dt className="text-slate-600">تاريخ الغياب ونطاق العذر</dt>
               <dd><ul className="mt-1 space-y-1">{request.targets.map((target) => (
                 <li key={`${target.attendance_date}:${target.period_sequence}`}>
-                  <time dateTime={target.attendance_date}>{displayDate(target.attendance_date, true)}</time> · {target.period_sequence ? `الحصة ${target.period_sequence}` : "اليوم كاملاً"}
+                  <time dateTime={target.attendance_date}>{displayDate(target.attendance_date, true)}</time> · {target.period_sequence ? `الحصة ${target.period_sequence}` : "اليوم الدراسي كاملاً"}
                 </li>
               ))}</ul></dd>
             </div>
           </>}
           {request.type === "CORRECTION" && (
             <div><dt className="text-slate-600">الحصة المطلوب تصحيحها</dt>
-              <dd>{displayDate(request.attendance_date, true)} · الحصة {request.period_sequence}</dd>
+              <dd><time dateTime={request.attendance_date}>{displayDate(request.attendance_date, true)}</time> · الحصة {request.period_sequence}</dd>
             </div>
           )}
         </dl>
@@ -1232,6 +1234,9 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
           <Button variant="secondary" onClick={onClose}>العودة إلى الطلبات</Button>
         } />}
         {action.isError && !refreshRequired && <ErrorState error={action.error} />}
+        {["APPROVED", "REJECTED", "CANCELLED"].includes(request.status) && !action.isSuccess && (
+          <Alert title="طلب منتهٍ — للاطلاع فقط">لا يمكن إصدار قرار جديد لهذا الطلب.</Alert>
+        )}
         {canDecide && !action.isSuccess && <>
         <Alert
           title={
@@ -1271,7 +1276,6 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
           </Button>
         </>}
       </form>
-    </Modal>
   );
 }
 function Contacts() {
