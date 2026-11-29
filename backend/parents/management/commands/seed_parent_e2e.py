@@ -146,13 +146,14 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(f"Expired {deleted} synthetic account sessions."))
             return
         run = uuid.uuid4().hex[:8]
+        mobile_block_size = 20
         slot = next(
             (
                 slot
-                for slot in range(10, 990, 10)
+                for slot in range(mobile_block_size, 1000, mobile_block_size)
                 if not User.objects.filter(
                     mobile__in=[
-                        f"+966551800{slot + offset:03d}" for offset in range(10)
+                        f"+966551800{slot + offset:03d}" for offset in range(mobile_block_size)
                     ]
                 ).exists()
             ),
@@ -428,7 +429,8 @@ class Command(BaseCommand):
                     code="PARENT_EMAIL_RECOVERY",
                     department=section.department,
                 )
-                recovery_mobile = f"+966551800{slot + (0, 4, 5)[index - 1]:03d}"
+                # Reserve separate numbers for new parent accounts and school staff.
+                recovery_mobile = f"+966551800{slot + 9 + index:03d}"
                 recovery_identifier = f"R{slot:03d}{index}180"
                 recovery_student = Student.objects.create(
                     school=school,
