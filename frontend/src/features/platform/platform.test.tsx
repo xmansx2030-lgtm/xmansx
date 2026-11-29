@@ -442,7 +442,18 @@ describe("platform and subscription UI", () => {
       manager: { id: 4, name: "مدير النور" },
       usage: USAGE,
     };
-    const { calls } = mockApi({
+    const currentSubscription = {
+      has_subscription: true,
+      status: "ACTIVE",
+      access_mode: "FULL",
+      plan: { code: "older", name: "الباقة السابقة", billing_period: "ANNUAL" },
+      starts_at: row.starts_at,
+      ends_at: row.ends_at,
+      days_remaining: 100,
+      grace_ends_at: null,
+      trial_ends_at: null,
+    };
+    const { calls, fetchMock } = mockApi({
       "/auth/me/": { body: buildMe({ is_platform_admin: true, is_platform_owner: true }) },
       "/platform/overview/": {
         body: { schools_total: 1, subscriptions: {}, usage_totals: { active_students: 120, active_staff: 10, active_devices: 4 }, expiring_soon: [] },
@@ -459,23 +470,15 @@ describe("platform and subscription UI", () => {
           deletes_data: false,
         },
       },
-      "/platform/schools/7/subscription/suspend/": { body: { id: 8, status: "SUSPENDED" } },
+      "/platform/schools/7/subscription/suspend/": {
+        body: { id: 8, status: "SUSPENDED", subscription: { ...currentSubscription, status: "SUSPENDED", access_mode: "BLOCKED" } },
+      },
       "/platform/schools/7/subscription/events/": { body: [{ id: 2, event_type: "ACTIVATED", reason: "", metadata: {}, created_at: "2026-01-01T00:00:00Z" }] },
       "/platform/schools/7/subscription/": { body: { current: null, history: [] } },
       "/platform/schools/7/": {
         body: {
           ...row,
-          subscription: {
-            has_subscription: true,
-            status: "ACTIVE",
-            access_mode: "FULL",
-            plan: { code: "older", name: "الباقة السابقة", billing_period: "ANNUAL" },
-            starts_at: row.starts_at,
-            ends_at: row.ends_at,
-            days_remaining: 100,
-            grace_ends_at: null,
-            trial_ends_at: null,
-          },
+          subscription: currentSubscription,
           entitlements: {},
         },
       },
@@ -497,10 +500,22 @@ describe("platform and subscription UI", () => {
     await user.click(screen.getByRole("button", { name: "إيقاف" }));
     expect(screen.getByRole("button", { name: "تأكيد الإجراء" })).toBeDisabled();
     await user.type(screen.getByLabelText("سبب إجراء الاشتراك"), "طلب المدرسة");
-    await user.click(screen.getByRole("button", { name: "تأكيد الإجراء" }));
-    await waitFor(() => {
-      expect(calls.some(({ url, init }) => url.includes("/subscription/suspend/") && init?.method === "POST")).toBe(true);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    let finishDetailRefresh: () => void = () => {};
+    const pendingDetailRefresh = new Promise<void>((resolve) => { finishDetailRefresh = resolve; });
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/platform/schools/7/")) await pendingDetailRefresh;
+      return originalFetch(input, init);
     });
+    try {
+      await user.click(screen.getByRole("button", { name: "تأكيد الإجراء" }));
+      const panel = within(await screen.findByTestId("platform-school-subscription"));
+      expect(await panel.findByText("موقوف", { exact: true })).toBeVisible();
+      expect(panel.getByText("محجوبة", { exact: true })).toBeVisible();
+      expect(calls.some(({ url, init }) => url.includes("/subscription/suspend/") && init?.method === "POST")).toBe(true);
+    } finally {
+      finishDetailRefresh();
+    }
   });
 
   it("defaults an expired school to extension and shows the saved expiry date", async () => {
