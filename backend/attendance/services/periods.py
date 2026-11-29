@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from django.utils import timezone as dj_timezone
 
 from academics.models import BellPeriod, SchoolWeekDay
+from academics.services.ministry_days import is_ministry_non_teaching_day
 from schools.services.settings import get_or_create_settings
 
 # الأحد=0 حسب Weekday choices (Python: Monday=0 → التحويل أدناه)
@@ -27,6 +28,8 @@ def get_current_attendance_period(school, at: datetime | None = None):
     """يعيد (BellPeriod, local_date) للحصة الحالية أو (None, local_date)."""
     local_now = at if at is not None else school_now(school)
     local_date = local_now.date()
+    if is_ministry_non_teaching_day(school, local_date):
+        return None, local_date
     school_weekday = _PY_TO_SCHOOL_WEEKDAY[local_now.weekday()]
 
     week_day = (

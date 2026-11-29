@@ -10,7 +10,12 @@ from openpyxl.styles import Alignment, Font, PatternFill, Side
 from openpyxl.styles.borders import Border
 from openpyxl.utils import get_column_letter
 
-from school_dashboard.report_exports import REPORT_DEFINITIONS, report_cell, report_scope_label
+from school_dashboard.report_exports import (
+    REPORT_DEFINITIONS,
+    report_cell,
+    report_columns,
+    report_scope_label,
+)
 from schools.models import School
 
 HEADER_FILL = PatternFill("solid", fgColor="0F766E")
@@ -31,7 +36,7 @@ def _write_metadata(
 
     range_context = context["range"]
     scope = context["scope"]
-    scope_label = report_scope_label(scope)
+    scope_label = report_scope_label(scope, school.school_type)
     metadata = [
         ("المدرسة", school.name),
         ("الفترة", f"{range_context['from_date']} - {range_context['to_date']}"),
@@ -53,7 +58,7 @@ def _write_metadata(
 
 def build_report_workbook(*, report_type: str, school: School, payload: dict) -> bytes:
     definition = REPORT_DEFINITIONS[report_type]
-    columns = definition["columns"]
+    columns = report_columns(report_type, school.school_type)
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = definition["sheet"]

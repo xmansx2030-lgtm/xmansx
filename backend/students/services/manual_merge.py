@@ -509,7 +509,7 @@ def apply_manual_merge(*, school, actor, request, token):
         status_changed_at=now,
         status_changed_by=actor,
         exit_date=timezone.localdate(),
-        exit_reason=f"دُمج هذا السجل بسجل الطالب رقم {target.pk}",
+        exit_reason=f"دُمج هذا السجل بالسجل رقم {target.pk}",
         updated_at=now,
     )
     record_event(

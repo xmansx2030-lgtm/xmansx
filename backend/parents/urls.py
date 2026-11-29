@@ -13,6 +13,7 @@ urlpatterns = [
     path("parent/activation/check/", api.ActivationCheckView.as_view()),
     path("parent/activation/", api.ActivationView.as_view()),
     path("parent/account/password/", api.ParentPasswordView.as_view()),
+    path("parent/session/", api.ParentSessionView.as_view()),
     path("parent/children/", api.ChildrenView.as_view()),
     path("parent/children/<int:relation_id>/", api.ChildView.as_view()),
     path("parent/children/<int:relation_id>/history/", api.HistoryView.as_view()),

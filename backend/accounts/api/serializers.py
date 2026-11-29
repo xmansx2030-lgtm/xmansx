@@ -111,6 +111,7 @@ def build_me_payload(
     invitations=(),
 ) -> dict:
     """الاستجابة الموحدة لـ /me وlogin وswitch — لا حقول حساسة (hash/permissions داخلية)."""
+    from common.tenant_rls import tenant_context
     from parents.models import GuardianStudentRelation
     from platform_team.access import get_platform_access
     from subscriptions.entitlements import school_feature_access
@@ -130,6 +131,11 @@ def build_me_payload(
     email_completion_required, email_verification_pending = school_email_onboarding_state(
         user, enabled=school_email_enabled, has_school=bool(memberships or invitations),
     )
+
+    school_features = None
+    if active_membership:
+        with tenant_context(school_id=active_membership.school_id, user_id=user.id):
+            school_features = school_feature_access(active_membership.school)
     return {
         "id": user.id,
         "mobile": user.mobile,
@@ -147,10 +153,9 @@ def build_me_payload(
         "school_recovery_email_enabled": school_email_enabled,
         "school_email_completion_required": email_completion_required,
         "school_email_verification_pending": email_verification_pending,
-        "school_features": (
-            school_feature_access(active_membership.school) if active_membership else None
-        ),
+        "school_features": school_features,
         "has_parent_portal": has_parent_portal,
+        "school_parent_portal_enabled": bool(school_features and school_features["PARENT_PORTAL"]),
         "active_school": (
             serialize_school(active_membership.school) if active_membership else None
         ),

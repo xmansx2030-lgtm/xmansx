@@ -30,7 +30,7 @@ class MergeConfirmationSerializer(serializers.Serializer):
 
     def validate_confirmed_same_person(self, value):
         if not value:
-            raise serializers.ValidationError("يلزم تأكيد أن السجلات تخص الطالب نفسه.")
+            raise serializers.ValidationError("يلزم تأكيد أن السجلات تعود إلى الشخص نفسه.")
         return value
 
 

@@ -23,6 +23,7 @@ from parents.models import (
 from school_sms.models import SchoolSmsIntegration
 from school_sms.providers import SmsProviderError, SmsProviderResult
 from school_sms.security import encrypt_secret
+from subscriptions.models import EntitlementKey, PlanEntitlement, SchoolSubscription
 from tests.attendance_helpers import setup_attendance_env
 from tests.parent_email_helpers import provision_verified_recovery_email
 
@@ -36,7 +37,7 @@ def post(client, url, data):
 
 @pytest.fixture
 def portal_env(role_client, make_school):
-    school = make_school("مدرسة بوابة الأسرة")
+    school = make_school("مدرسة بوابة الأسرة", parent_portal=True)
     staff, _, actor = role_client(["SCHOOL_MANAGER"], school)
     env = setup_attendance_env(school, students_count=2)
     student = env["students"][0]
@@ -112,6 +113,103 @@ def activate(env):
     return relation, token, receipt
 
 
+def test_parent_portal_tracks_its_plan_without_an_extra_school_switch(
+    portal_env, role_client, make_school, make_user,
+):
+    env = portal_env
+    relation, _, _ = activate(env)
+    parent = env["parent"]
+    staff = env["staff"]
+    settings_path = "/api/v1/staff/parents/settings/"
+    child_path = f"/api/v1/parent/children/{relation.pk}/"
+    auth_path = "/api/v1/auth/me/"
+    contract = SchoolSubscription.objects.get(school=env["school"])
+    PlanEntitlement.objects.filter(
+        plan_id=contract.plan_id, key=EntitlementKey.PARENT_PORTAL,
+    ).delete()
+    other_school = make_school()
+    other_school.feature_access = {EntitlementKey.PARENT_PORTAL: False}
+    other_school.save(update_fields=["feature_access"])
+    other_school_staff, _, _ = role_client(["VICE_PRINCIPAL"], other_school)
+
+    assert not staff.get(auth_path).json()["school_parent_portal_enabled"]
+    assert not other_school_staff.get(auth_path).json()["school_parent_portal_enabled"]
+    assert staff.get(settings_path).json()["code"] == "FEATURE_NOT_INCLUDED_IN_PLAN"
+    assert parent.get(child_path).json()["code"] == "FEATURE_NOT_INCLUDED_IN_PLAN"
+    assert parent.get(env["url"]).status_code == 404
+
+    platform = Client()
+    platform.force_login(make_user("0551978129", is_staff=True, is_superuser=True))
+    plan_path = f"/api/v1/platform/plans/{contract.plan_id}/"
+    response = platform.patch(
+        plan_path, {"entitlements": {EntitlementKey.PARENT_PORTAL: True}},
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.json()
+    assert staff.get(auth_path).json()["school_parent_portal_enabled"]
+    assert staff.get(settings_path).json()["enabled"]
+    assert parent.get(env["url"]).status_code == 200
+    assert parent.get(child_path).status_code == 200
+    assert other_school_staff.get(settings_path).status_code == 403
+    assert SchoolSubscription.objects.filter(school=env["school"]).count() == 1
+
+    response = platform.patch(
+        plan_path, {"entitlements": {EntitlementKey.PARENT_PORTAL: False}},
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.json()
+    assert staff.get("/api/v1/staff/parents/requests/").status_code == 403
+    assert parent.get(child_path).status_code == 403
+    assert GuardianStudentRelation.objects.filter(pk=relation.pk, status="ACTIVE").exists()
+
+
+@pytest.mark.parametrize("also_staff", [False, True])
+def test_parent_idle_deadline_ignores_polling_and_requires_reauthentication(
+    portal_env, make_membership, settings, also_staff,
+):
+    settings.PARENT_SESSION_IDLE_TIMEOUT_SECONDS = 60
+    settings.SESSION_ACTIVITY_TOUCH_INTERVAL_SECONDS = 1
+    env = portal_env
+    session_path = "/api/v1/parent/session/"
+    me_path = "/api/v1/auth/me/"
+    now = timezone.now()
+    with patch("accounts.parent_session.timezone.now", return_value=now) as clock:
+        relation, _, _ = activate(env)
+        parent = env["parent"]
+        if also_staff:
+            make_membership(relation.user, env["school"], ["TEACHER"])
+            assert post(parent, "/api/v1/auth/login/", {
+                "mobile": relation.user.mobile, "password": PASSWORD,
+            }).status_code == 200
+        child_path = f"/api/v1/parent/children/{relation.pk}/"
+        assert parent.get(session_path).json()["remaining_ms"] == 60_000
+
+        for elapsed in (10, 20, 30):
+            clock.return_value = now + timedelta(seconds=elapsed)
+            assert parent.get(child_path).status_code == 200
+            assert parent.get(me_path).status_code == 200
+            assert 0 < parent.get(session_path).json()["remaining_ms"] <= (61 - elapsed) * 1000
+
+        assert parent.post(session_path).json()["remaining_ms"] == 60_000
+        clock.return_value = now + timedelta(seconds=75)
+        assert parent.get(child_path).status_code == 200
+        assert parent.get(session_path).json()["remaining_ms"] <= 15_001
+
+        clock.return_value = now + timedelta(seconds=91)
+        denied = parent.get(child_path)
+        assert denied.status_code == (401 if also_staff else 403)
+        code = "PARENT_SESSION_IDLE" if also_staff else "AUTHENTICATION_REQUIRED"
+        assert denied.json()["code"] == code
+        assert parent.post(session_path).json()["code"] == code
+        assert parent.get(me_path).status_code == (200 if also_staff else 403)
+        assert env["staff"].get(me_path).status_code == 200
+
+        assert post(parent, "/api/v1/auth/login/", {
+            "mobile": relation.user.mobile, "password": PASSWORD,
+        }).status_code == 200
+        assert parent.get(child_path).status_code == 200
+
+
 def make_session(env, *, status="SUBMITTED", sequence=3, absent=True):
     membership = SchoolMembership.objects.get(user=env["actor"], school=env["school"])
     session = AttendanceSession.objects.create(
@@ -162,6 +260,82 @@ def test_duplicate_registration_public_response_is_generic(portal_env):
     _, second = register(env)
     assert first["message"] == second["message"]
     assert GuardianRegistrationRequest.objects.count() == 1
+    status_url = "/api/v1/parent/registration/status/"
+    assert post(env["parent"], status_url, first).json() == post(
+        env["parent"], status_url, second
+    ).json()
+
+
+def test_receipt_returns_delivery_guidance_without_activation_secrets(portal_env):
+    env = portal_env
+    item, receipt = register(env)
+    status_url = "/api/v1/parent/registration/status/"
+    queue_url = "/api/v1/staff/parents/registrations/"
+    review_queue = env["staff"].get(f"{queue_url}?status=REVIEW").json()["results"]
+    assert [row["id"] for row in review_queue] == [item.id]
+    pending = post(env["parent"], status_url, receipt)
+    assert pending.json()["status"] == "PENDING"
+    assert "activation_delivery" not in pending.json()
+    assert "no-store" in pending["Cache-Control"]
+
+    needs_info = post(
+        env["staff"], f"/api/v1/staff/parents/registrations/{item.id}/decision/",
+        {"decision": "NEEDS_INFO", "decision_reason": "يرجى تحديد صلة القرابة."},
+    )
+    assert needs_info.status_code == 200
+    assert post(env["parent"], status_url, receipt).json() == {
+        "status": "NEEDS_INFO", "message": "يرجى تحديد صلة القرابة.",
+    }
+    assert env["staff"].get(f"{queue_url}?status=REVIEW").json()["results"] == []
+    submitted = post(
+        env["parent"], status_url, {**receipt, "applicant_note": "مقدم الطلب والد الطالب."}
+    )
+    assert submitted.json()["status"] == "PENDING"
+
+    decision = approve(env, item)
+    token = parse_qs(urlsplit(decision["activation_url"]).fragment)["token"][0]
+    manual = post(env["parent"], status_url, receipt).json()
+    assert manual["status"] == "APPROVED"
+    assert manual["activation_delivery"] == "MANUAL"
+    assert "mobile_last4" not in manual
+    approved_row = env["staff"].get(f"{queue_url}?status=APPROVED").json()["results"][0]
+    assert approved_row["activation_delivery"] == "MANUAL"
+    assert "mobile" not in approved_row
+    assert "activation_url" not in approved_row
+
+    activation = GuardianActivation.objects.get(request=item)
+    for delivery in ("PENDING", "SENT", "FAILED", "UNKNOWN"):
+        GuardianActivation.objects.filter(pk=activation.pk).update(delivery_status=delivery)
+        result = post(env["parent"], status_url, receipt).json()
+        assert result["activation_delivery"] == delivery
+        assert set(result) == {"status", "message", "activation_delivery"} | (
+            {"mobile_last4"} if delivery in {"SENT", "UNKNOWN"} else set()
+        )
+        if delivery in {"SENT", "UNKNOWN"}:
+            assert result["mobile_last4"] == env["student"].guardian_mobile[-4:]
+        assert token not in str(result)
+        assert env["student"].guardian_mobile not in str(result)
+        assert env["student"].full_name not in str(result)
+
+    GuardianActivation.objects.filter(pk=activation.pk).update(
+        delivery_status="SENT", expires_at=timezone.now() - timedelta(seconds=1),
+    )
+    expired = post(env["parent"], status_url, receipt).json()
+    assert expired["activation_delivery"] == "EXPIRED"
+    assert "mobile_last4" not in expired
+
+    GuardianActivation.objects.filter(pk=activation.pk).update(
+        expires_at=timezone.now() + timedelta(hours=1),
+    )
+    student = env["student"]
+    type(student).objects.filter(pk=student.pk).update(custody_revision=1)
+    outdated = post(env["parent"], status_url, receipt).json()
+    assert outdated["activation_delivery"] == "UNAVAILABLE"
+    assert "mobile_last4" not in outdated
+    needs_reapproval = env["staff"].get(f"{queue_url}?status=REVIEW").json()["results"][0]
+    assert needs_reapproval["id"] == item.id
+    assert needs_reapproval["needs_reapproval"]
+    assert "activation_delivery" not in needs_reapproval
 
 
 def test_full_journey_secure_receipt_activation_and_replay(portal_env):
@@ -181,14 +355,78 @@ def test_full_journey_secure_receipt_activation_and_replay(portal_env):
     assert not AuditLog.objects.filter(metadata__icontains=token).exists()
 
 
+def test_whatsapp_activation_uses_school_contact_and_keeps_link_private(portal_env):
+    env = portal_env
+    item, receipt = register(env)
+    with patch("parents.services.deliver_activation") as sms:
+        issued = approve(env, item, delivery="WHATSAPP")
+        replacement = post(
+            env["staff"], f"/api/v1/staff/parents/registrations/{item.id}/activation/",
+            {"delivery": "WHATSAPP", "verification_note": "تم التحقق مجدداً من صاحب الطلب."},
+        )
+        sms.assert_not_called()
+    assert replacement.status_code == 200
+    assert issued["delivery_status"] == "WHATSAPP"
+    assert issued["activation_recipient_mobile"] == env["student"].guardian_mobile
+    assert (
+        replacement.json()["activation_recipient_mobile"] == issued["activation_recipient_mobile"]
+    )
+    assert replacement.json()["activation_url"] != issued["activation_url"]
+    assert GuardianActivation.objects.filter(request=item, revoked_at__isnull=False).count() == 1
+
+    tracking = post(env["parent"], "/api/v1/parent/registration/status/", receipt).json()
+    assert tracking["activation_delivery"] == "WHATSAPP"
+    assert tracking["mobile_last4"] == env["student"].guardian_mobile[-4:]
+    assert "activation_url" not in tracking
+    assert "activation_recipient_mobile" not in tracking
+    detail = env["staff"].get(f"/api/v1/staff/parents/registrations/{item.id}/").json()
+    assert detail["request"]["whatsapp_available"] is True
+    assert "activation_url" not in str(detail)
+    url = replacement.json()["activation_url"]
+    token = parse_qs(urlsplit(url).fragment)["token"][0]
+    assert not AuditLog.objects.filter(metadata__icontains=token).exists()
+    assert post(env["parent"], "/api/v1/parent/activation/", {
+        "token": token, "new_password": PASSWORD, "confirm_password": PASSWORD,
+    }).status_code == 200
+    assert GuardianStudentRelation.objects.get(student=env["student"]).status == "ACTIVE"
+
+
+@pytest.mark.parametrize(("mobile", "bound"), [(None, False), ("0551900004", True)])
+def test_whatsapp_requires_matching_and_bound_school_contact(portal_env, mobile, bound):
+    env = portal_env
+    item, _ = register(env, mobile=mobile)
+    url = f"/api/v1/staff/parents/registrations/{item.id}/"
+    refused = post(env["staff"], f"{url}decision/", {
+        "decision": "APPROVE",
+        "student_id": env["student"].id,
+        "verification_note": "تم التحقق من هوية وصفة صاحب الطلب.",
+        "contact_bound": bound,
+        "delivery": "WHATSAPP",
+    })
+    assert refused.status_code == 400
+    assert refused.json()["code"] == "WHATSAPP_CONTACT_REQUIRED"
+    item.refresh_from_db()
+    assert item.status == "PENDING"
+    assert not GuardianActivation.objects.filter(request=item).exists()
+
+    approve(env, item, delivery="MANUAL", contact_bound=False)
+    refused = post(env["staff"], f"{url}activation/", {
+        "delivery": "WHATSAPP", "verification_note": "تم التحقق مجدداً من صاحب الطلب.",
+    })
+    assert refused.status_code == 400
+    assert refused.json()["code"] == "WHATSAPP_CONTACT_REQUIRED"
+    assert GuardianActivation.objects.get(request=item).revoked_at is None
+
+
 def test_independent_custody_notifications_and_gate_permissions(
-    portal_env, role_client, make_membership
+    portal_env, role_client, make_membership, enable_parent_portal,
 ):
     from parents.routing import absence_sms_mobiles
 
     env = portal_env
     deputy, _, deputy_user = role_client(["VICE_PRINCIPAL"], env["school"])
-    other_school, _, _ = role_client(["SCHOOL_MANAGER"])
+    other_school, other_school_instance, _ = role_client(["SCHOOL_MANAGER"])
+    enable_parent_portal(other_school_instance)
 
     def review_path(review_id):
         return f"/api/v1/staff/parents/custody-reviews/{review_id}/decision/"
@@ -206,10 +444,13 @@ def test_independent_custody_notifications_and_gate_permissions(
         "receive_notifications": True, "authority_reference": "مرجع حضانة اختباري",
     }
     proposal = approve(mother_env, item, contact_bound=False, access_policy=mother_access)
-    assert (
-        "activation_url" not in proposal
-        and not GuardianActivation.objects.filter(request=item).exists()
-    )
+    assert "activation_url" not in proposal
+    assert not GuardianActivation.objects.filter(request=item).exists()
+    queue_url = "/api/v1/staff/parents/registrations/"
+    assert env["staff"].get(f"{queue_url}?status=REVIEW").json()["results"] == []
+    custody_rows = env["staff"].get(f"{queue_url}?status=CUSTODY").json()["results"]
+    assert [row["id"] for row in custody_rows] == [item.id]
+    assert custody_rows[0]["awaiting_custody_review"]
     path = review_path(proposal["custody_review_id"])
     assert post(env["staff"], path, decision).json()["code"] == "CUSTODY_SECOND_REVIEWER"
     assert post(other_school, path, decision).status_code == 404
@@ -476,7 +717,7 @@ def test_existing_employee_account_requires_owner_authentication_and_keeps_passw
 def test_one_account_multiple_schools_and_revocation_is_local(portal_env, role_client, make_school):
     env = portal_env
     first, _, _ = activate(env)
-    other_school = make_school("مدرسة ثانية")
+    other_school = make_school("مدرسة ثانية", parent_portal=True)
     staff, _, actor = role_client(["SCHOOL_MANAGER"], other_school)
     other = setup_attendance_env(other_school, students_count=1)
     student = other["students"][0]

@@ -58,6 +58,35 @@ describe("absence SMS template editor", () => {
     expect(screen.getByRole("button", { name: "حفظ القالب لجميع الطلاب" })).toBeEnabled();
   });
 
+  it("shows the feminine name token and sends the stored template token on save", async () => {
+    const { calls } = mockApi({
+      "/auth/me/": {
+        body: buildMe({
+          active_school: { id: 10, name: "مدرسة البنات", slug: "girls", school_type: "GIRLS" },
+          roles: ["SCHOOL_MANAGER"],
+          memberships: [membership(1, 10, "مدرسة البنات", ["SCHOOL_MANAGER"])],
+        }),
+      },
+      "/school/settings/": { body: {} },
+      "/school/sms/absences/preview/": {
+        body: { ...messagePreview, message_template: "غابت «اسم الطالب» يوم «التاريخ»." },
+      },
+    });
+
+    const user = userEvent.setup();
+    renderApp("/attendance/absence-messages");
+
+    const editor = await screen.findByLabelText("نص رسالة الغياب الموحد");
+    expect(editor).toHaveValue("غابت «اسم الطالبة» يوم «التاريخ».");
+    await user.type(editor, "{End} يرجى المراجعة.");
+    await user.click(screen.getByRole("button", { name: "حفظ القالب لجميع الطالبات" }));
+    await screen.findByText("حُفظ القالب لهذه المدرسة.");
+    const saved = calls.find(({ init }) => init?.method === "PATCH");
+    expect(JSON.parse(String(saved?.init?.body))).toEqual({
+      absence_sms_message_template: "غابت «اسم الطالب» يوم «التاريخ». يرجى المراجعة.",
+    });
+  });
+
   it.each(["UNKNOWN", "ACCEPTED"] as const)("shows %s delivery without offering a resend", async (status) => {
     mockApi({
       "/auth/me/": {

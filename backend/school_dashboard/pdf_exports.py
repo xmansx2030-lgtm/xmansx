@@ -6,12 +6,17 @@ from django.template.loader import render_to_string
 from common.errors import ApiError
 from documents.pdf import MIME_PDF, PdfEngineUnavailable, render_pdf
 from documents.render_slots import pdf_render_slot
-from school_dashboard.report_exports import REPORT_DEFINITIONS, report_cell, report_scope_label
+from school_dashboard.report_exports import (
+    REPORT_DEFINITIONS,
+    report_cell,
+    report_columns,
+    report_scope_label,
+)
 
 
 def report_pdf_response(*, report_type: str, school, payload: dict) -> HttpResponse:
     definition = REPORT_DEFINITIONS[report_type]
-    columns = definition["columns"]
+    columns = report_columns(report_type, school.school_type)
     width = sum(column[2] for column in columns)
     context = payload["context"]
     with pdf_render_slot():
@@ -19,7 +24,7 @@ def report_pdf_response(*, report_type: str, school, payload: dict) -> HttpRespo
             "title": definition["title"],
             "school_name": school.name,
             "date_range": context["range"],
-            "scope_label": report_scope_label(context["scope"]),
+            "scope_label": report_scope_label(context["scope"], school.school_type),
             "count": payload["count"],
             "landscape": report_type != "lateness",
             "columns": [

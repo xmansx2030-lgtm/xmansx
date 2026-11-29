@@ -234,6 +234,7 @@ class WarningsExportView(SchoolScopedAPIView):
     def get(self, request: Request) -> HttpResponse:
         queryset = _warning_history(request)
         return warning_workbook_response(
+            school_type=request.school.school_type,
             school_name=request.school.name,
             rows=(
                 {**_warning_row(warning), "academic_year": warning.academic_year.name}

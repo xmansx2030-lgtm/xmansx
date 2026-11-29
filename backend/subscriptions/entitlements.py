@@ -19,6 +19,7 @@ from subscriptions.models import (
 ENTITLEMENT_TTL = 60
 
 _NAMESPACE = "entl"
+_UNLOADED_SUBSCRIPTION = object()
 MANAGED_FEATURES = (
     EntitlementKey.ABSENCE_SMS,
     EntitlementKey.PARENT_PORTAL,
@@ -39,8 +40,8 @@ def _version(subscription) -> str:
     return subscription.updated_at.isoformat()
 
 
-def get_school_entitlements(school) -> dict:
-    """كل استحقاقات المدرسة الحالية: {key: {"numeric": int|None, "enabled": bool}}."""
+def _subscription_entitlements(school) -> dict:
+    """استحقاقات العقد المخزّنة للمدرسة."""
     pointer_key = _pointer_key(school.id)
     value_key = cache.get(pointer_key)
     expected_prefix = f"{_NAMESPACE}:school:{school.id}:subscription:"
@@ -64,6 +65,25 @@ def get_school_entitlements(school) -> dict:
     return value
 
 
+def parent_portal_enabled(school, *, subscription=_UNLOADED_SUBSCRIPTION) -> bool:
+    """Explicit school settings take precedence over the current plan."""
+    if EntitlementKey.PARENT_PORTAL in school.feature_access:
+        return school.feature_access[EntitlementKey.PARENT_PORTAL] is True
+    if subscription is _UNLOADED_SUBSCRIPTION:
+        subscription = live_subscription(school, with_parent_portal=True)
+    return subscription is None or subscription.parent_access is True
+
+
+def get_school_entitlements(school) -> dict:
+    return {
+        **_subscription_entitlements(school),
+        EntitlementKey.PARENT_PORTAL: {
+            "numeric": None,
+            "enabled": parent_portal_enabled(school),
+        },
+    }
+
+
 def invalidate_school_entitlements(school) -> None:
     """يبطل المؤشر والقيمة قبل التعديل وبعد تثبيت المعاملة."""
     pointer_key = _pointer_key(school.id)
@@ -81,10 +101,12 @@ def invalidate_school_entitlements(school) -> None:
 
 
 def has_entitlement(school, key: str) -> bool:
-    """ميزة منطقية: غياب المفتاح = مسموح (لا نعطل ميزة قائمة بصمت — بند 78)."""
+    """ميزات الباقة مع احترام التعطيل والتفعيل الصريحين لكل مدرسة."""
+    if key == EntitlementKey.PARENT_PORTAL:
+        return parent_portal_enabled(school)
     if key in MANAGED_FEATURES and key in school.feature_access:
         return school.feature_access[key] is True
-    entry = get_school_entitlements(school).get(key)
+    entry = _subscription_entitlements(school).get(key)
     if entry is None:
         return True
     return bool(entry["enabled"])
@@ -110,15 +132,17 @@ def get_limit(school, key: str) -> int | None:
     """حد رقمي — None تعني بلا حد."""
     if key not in NUMERIC_ENTITLEMENTS:
         raise ValueError(f"{key} ليس حدًا رقميًا")
-    entry = get_school_entitlements(school).get(key)
+    entry = _subscription_entitlements(school).get(key)
     if entry is None:
         return None
     return entry["numeric"]
 
 
-def require_feature(school, key: str) -> None:
+def require_feature(school, key: str, *, enabled: bool | None = None) -> None:
     """بوابة خادمية للميزة — إخفاء القائمة في الواجهة ليس حماية (بند 75)."""
-    if not has_entitlement(school, key):
+    if enabled is None:
+        enabled = has_entitlement(school, key)
+    if not enabled:
         label = EntitlementKey(key).label
         message = (
             f"يلزم اشتراك وتفعيل من إدارة المنصة لاستخدام {label}."

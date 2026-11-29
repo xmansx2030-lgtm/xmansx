@@ -80,7 +80,7 @@ for (const [index, viewport] of viewports.entries()) {
       await page.goto(owner.registration_path);
       await page.getByLabel("اسم ولي الأمر", { exact: true }).fill(parentName);
       await page.getByLabel("رقم الجوال", { exact: true }).fill(owner.mobile);
-      await page.getByLabel("معرف الطالب المسجل لدى المدرسة").fill(owner.identifier);
+      await page.getByLabel("رقم هوية الطالب المسجّل لدى المدرسة").fill(owner.identifier);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       const registrationPosts: string[] = [];
       const observeRegistration = (request: import("@playwright/test").Request) => {

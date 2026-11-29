@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from schools.role_labels import school_student_label
+
 REPORT_DEFINITIONS: dict[str, dict[str, Any]] = {
     "absence": {
         "title": "تقرير الغياب",
@@ -53,6 +55,21 @@ REPORT_DEFINITIONS: dict[str, dict[str, Any]] = {
 }
 
 
+def report_columns(report_type: str, school_type: str) -> list[tuple[str, str, int]]:
+    student = school_student_label(school_type, definite=True)
+    labels = {"full_name": student, "student.full_name": student}
+    if school_type == "GIRLS":
+        labels.update({
+            "created_by_name": "المحيلة",
+            "assigned_vice_principal_name": "الوكيلة المسؤولة",
+            "assigned_counselor_name": "المرشدة",
+        })
+    return [
+        (labels.get(key, label), key, width)
+        for label, key, width in REPORT_DEFINITIONS[report_type]["columns"]
+    ]
+
+
 def report_cell(row: dict, key: str) -> Any:
     value: Any = row
     for part in key.split("."):
@@ -64,14 +81,19 @@ def report_cell(row: dict, key: str) -> Any:
     return value if value is not None else ""
 
 
-def report_scope_label(scope: dict) -> str:
+def report_scope_label(scope: dict, school_type: str) -> str:
     scope_label = "كل المدرسة"
-    if scope.get("section_id"):
+    if scope.get("student_filtered"):
+        student = school_student_label(school_type, definite=True)
+        selected = "المحددة" if school_type == "GIRLS" else "المحدد"
+        scope_label = f"سجل {student} {selected} بالفلتر"
+    elif scope.get("section_id"):
         scope_label = "فصل محدد حسب الفلتر"
     elif scope.get("grade_id"):
         scope_label = "صف محدد حسب الفلتر"
     if scope.get("counselor_membership_id"):
-        scope_label = "الإحالات الخاصة بالمرشد" + (
+        counselor = "المرشدة" if school_type == "GIRLS" else "المرشد"
+        scope_label = f"الإحالات الخاصة ب{counselor}" + (
             f" - {scope_label}" if scope_label != "كل المدرسة" else ""
         )
 

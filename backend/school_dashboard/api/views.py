@@ -225,9 +225,12 @@ class _ReportView(_DashboardView):
         if self.export_format:
             params = params.copy()
             params["_export_all"] = "1"
+        report = self.report(request, date_range, scope, params)
+        if self.export_format and params.get("student", "").strip():
+            scope = {**scope, "student_filtered": True}
         payload = {
             "context": {"range": date_range.as_dict(), "scope": scope},
-            **self.report(request, date_range, scope, params),
+            **report,
         }
         if self.export_format == "pdf":
             return pdf_exports.report_pdf_response(

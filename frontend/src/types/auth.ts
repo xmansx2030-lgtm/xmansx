@@ -31,6 +31,7 @@ export interface Invitation {
 
 export interface Me {
   has_parent_portal?: boolean;
+  school_parent_portal_enabled?: boolean;
   id: number;
   mobile: string;
   name: string;

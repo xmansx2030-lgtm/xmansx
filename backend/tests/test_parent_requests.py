@@ -38,7 +38,7 @@ VALID_PDF = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n"
 @pytest.fixture
 def family_env(make_school, make_user, make_membership, settings, tmp_path):
     settings.GENERATED_DOCUMENTS_ROOT = str(tmp_path / "private")
-    school = make_school()
+    school = make_school(parent_portal=True)
     teacher = make_membership(make_user("0551700001"), school, ["TEACHER"])
     vice = make_membership(make_user("0551700002"), school, ["VICE_PRINCIPAL"])
     env = build_env(school=school, teacher_membership=teacher, vice_membership=vice, prefix="37100")
@@ -1276,7 +1276,7 @@ def test_multiple_school_relations_are_independent_and_foreign_ids_are_hidden(
     make_membership,
 ):
     env = family_env
-    school = make_school("مدرسة الابن الثاني")
+    school = make_school("مدرسة الابن الثاني", parent_portal=True)
     teacher = make_membership(env["teacher"].user, school, ["TEACHER"])
     vice = make_membership(env["vice"].user, school, ["VICE_PRINCIPAL"])
     second = build_env(
@@ -1443,7 +1443,7 @@ def same_school_siblings(family_env):
 @pytest.fixture
 def siblings_across_two_schools(same_school_siblings, make_school, make_membership):
     env, requests = same_school_siblings
-    other_school = make_school("مدرسة الابن الثالث")
+    other_school = make_school("مدرسة الابن الثالث", parent_portal=True)
     teacher = make_membership(env["teacher"].user, other_school, ["TEACHER"])
     vice = make_membership(env["vice"].user, other_school, ["VICE_PRINCIPAL"])
     other_env = build_env(
@@ -1542,7 +1542,7 @@ def test_parent_private_attachment_backup_restore_round_trip(family_env, tmp_pat
 
 
 def test_staff_request_queue_filters_summarizes_and_loads_detail_outside_stage(
-    family_env, role_client,
+    family_env, role_client, make_school,
 ):
     env = family_env
     client = env["staff_client"]
@@ -1589,7 +1589,7 @@ def test_staff_request_queue_filters_summarizes_and_loads_detail_outside_stage(
     correction_detail = client.get(f"{path}CORRECTION/{correction_id}/").json()
     assert correction_detail["session_updated_at"]
     assert correction_detail["requester_name"] == env["user"].display_name
-    foreign, _, _ = role_client(["VICE_PRINCIPAL"])
+    foreign, _, _ = role_client(["VICE_PRINCIPAL"], make_school(parent_portal=True))
     assert foreign.get(detail_path).status_code == 404
     assert foreign.get(path).json()["count"] == 0
     teacher, _, _ = role_client(["TEACHER"], school=env["school"])
@@ -1751,7 +1751,7 @@ def test_staff_acknowledgements_are_paginated_masked_and_school_scoped(
         ).status_code
         == 200
     )
-    other_school = make_school("مدرسة مستقلة")
+    other_school = make_school("مدرسة مستقلة", parent_portal=True)
     other_teacher = make_membership(make_user("0551700072"), other_school, ["TEACHER"])
     other_vice = make_membership(make_user("0551700073"), other_school, ["VICE_PRINCIPAL"])
     other = build_env(

@@ -729,6 +729,7 @@ describe("platform and subscription UI", () => {
     await user.click(await screen.findByRole("button", { name: "تعديل" }));
     expect(screen.getByText("داخلية")).toBeInTheDocument();
     expect(screen.getByLabelText("الحد الأقصى للطلاب")).toHaveValue(null);
+    expect(screen.getByRole("checkbox", { name: "بوابة ولي الأمر" })).not.toBeChecked();
     const name = screen.getByPlaceholderText("اسم الباقة");
     await user.clear(name);
     await user.type(name, "الأساسية المحدثة");
@@ -749,6 +750,14 @@ describe("platform and subscription UI", () => {
       expect(payload).not.toHaveProperty("entitlements");
       expect(payload).not.toHaveProperty("currency");
       expect(payload).not.toHaveProperty("billing_period");
+    });
+    await user.click(await screen.findByRole("button", { name: "تعديل" }));
+    await user.click(screen.getByRole("checkbox", { name: "بوابة ولي الأمر" }));
+    await user.click(screen.getByRole("button", { name: "حفظ التعديل" }));
+    await waitFor(() => {
+      const changes = calls.filter(({ url, init }) => url.endsWith("/platform/plans/1/") && init?.method === "PATCH");
+      expect(changes).toHaveLength(2);
+      expect(JSON.parse(String(changes[1]?.init?.body)).entitlements).toEqual({ PARENT_PORTAL: true });
     });
   });
 

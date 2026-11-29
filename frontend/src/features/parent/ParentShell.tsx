@@ -8,7 +8,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ApiError } from "@/api/client";
 import { purgeSensitiveBrowserCaches } from "@/app/cacheSafety";
@@ -19,6 +19,7 @@ import { useLogout, useMe } from "@/features/auth/useMe";
 import { parentKey } from "@/features/parent/api";
 import { recoveryEmailKey, useRecoveryEmailStatus } from "@/features/parent/recoveryEmail";
 import { SpaceSwitchButton } from "@/features/parent/SpaceSwitchButton";
+import { PARENT_IDLE_LOGIN_PATH, useParentIdleSession } from "@/features/parent/useParentIdleSession";
 import "./parentPortal.css";
 
 const links = [
@@ -31,13 +32,27 @@ const links = [
 export function ParentShell() {
   const me = useMe();
   const logout = useLogout();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const [idleExpired, setIdleExpired] = useState(false);
+  const hasStaffAccess = Boolean(
+    me.data?.memberships.length || me.data?.invitations.length || me.data?.is_platform_admin,
+  );
+  const onSessionExpired = useCallback(() => {
+    setIdleExpired(true);
+    void (async () => {
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      await purgeSensitiveBrowserCaches({ preserveAttendanceDrafts: hasStaffAccess }).catch(() => undefined);
+      navigate(PARENT_IDLE_LOGIN_PATH, { replace: true });
+    })();
+  }, [navigate, queryClient, hasStaffAccess]);
+  const sessionReady = useParentIdleSession(idleExpired ? undefined : me.data?.id, onSessionExpired);
   useEffect(() => {
     if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "instant" });
   }, [pathname]);
   const recovery = useRecoveryEmailStatus();
-  const queryClient = useQueryClient();
   const withheld = recovery.isError || (recovery.isSuccess && !recovery.data.verified);
   useEffect(() => {
     if (withheld) {
@@ -63,7 +78,7 @@ export function ParentShell() {
       }
     });
   }, [me.data?.id, navigate, queryClient]);
-  if (recovery.isPending) return <div className="p-5"><PageSkeleton label="جارٍ التحقق من متطلبات بوابة ولي الأمر" /></div>;
+  if (recovery.isPending || (recovery.data?.verified && !sessionReady)) return <div className="p-5"><PageSkeleton label="جارٍ التحقق من متطلبات بوابة ولي الأمر" /></div>;
   if (recovery.isError) {
     if (recovery.error instanceof ApiError && recovery.error.code === "EMAIL_VERIFICATION_REQUIRED") {
       return <Navigate to="/parent/recovery-email" replace />;

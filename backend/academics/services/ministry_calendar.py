@@ -5,7 +5,7 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from academics.ministry_models import (
@@ -115,6 +115,7 @@ def configure_calendar_scope(*, school, actor, profile, scope_note, request=None
     policy, _ = SchoolCalendarPolicy.objects.get_or_create(school=school)
     previous = policy.profile
     policy.profile, policy.scope_note, policy.outcome = profile, scope_note.strip(), ""
+    policy.upcoming_conflicts = []
     policy.save()
     record_event(
         "SCHOOL_CALENDAR_SCOPE_CHANGED",
@@ -230,7 +231,8 @@ def _ensure_year(school, snapshot, calendar, today):
             start_date=date.fromisoformat(dates["year_start"]),
             end_date=date.fromisoformat(dates["year_end"]),
         )
-    if year.ministry_snapshot_id != snapshot.pk:
+    linked = year.ministry_snapshot_id != snapshot.pk
+    if linked:
         year.ministry_snapshot = snapshot
         year.save(update_fields=["ministry_snapshot", "updated_at"])
         record_event(
@@ -250,7 +252,7 @@ def _ensure_year(school, snapshot, calendar, today):
                 start_date=date.fromisoformat(dates[f"semester_{sequence}_start"]),
                 end_date=date.fromisoformat(dates[f"semester_{sequence}_end"]),
             )
-    return year
+    return year, linked
 
 
 def _enrollments_ready(school, year, today):
@@ -281,15 +283,8 @@ def apply_school_calendar(*, school, snapshot, today=None):
     outcome = "NO_CURRENT_CALENDAR"
     changed = False
     try:
-        # Savepoint: conflicts roll back the whole school, including partially created years.
+        # Keep all writes to the current year in one savepoint.
         with transaction.atomic():
-            for calendar in snapshot.calendars:
-                if (
-                    calendar["status"] != "READY"
-                    or calendar["dates"]["year_end"] < today.isoformat()
-                ):
-                    continue
-                _ensure_year(school, snapshot, calendar, today)
             if current is not None:
                 if current["status"] != "READY":
                     outcome = (
@@ -301,7 +296,7 @@ def apply_school_calendar(*, school, snapshot, today=None):
                     outcome = "BETWEEN_ACADEMIC_YEARS"
                     changed = _close_ended_semesters(school, today)
                 else:
-                    year = _ensure_year(school, snapshot, current, today)
+                    year, changed = _ensure_year(school, snapshot, current, today)
                     from attendance.models import AttendanceSession
 
                     day_used_by_other_year = (
@@ -314,7 +309,7 @@ def apply_school_calendar(*, school, snapshot, today=None):
                     elif year.status != "ACTIVE" and not _enrollments_ready(school, year, today):
                         outcome = "ENROLLMENTS_NOT_READY"
                     else:
-                        changed = _close_ended_semesters(school, today)
+                        changed = _close_ended_semesters(school, today) or changed
                         if year.status != "ACTIVE":
                             academic_years.activate_year(year=year, actor=None)
                             _refresh_today_context(school, year, today)
@@ -329,19 +324,37 @@ def apply_school_calendar(*, school, snapshot, today=None):
     except ApiError as exc:
         outcome = exc.code
         changed = False
+    upcoming_conflicts = []
+    for calendar in snapshot.calendars:
+        if calendar["status"] != "READY" or calendar["dates"]["year_start"] <= today.isoformat():
+            continue
+        try:
+            with transaction.atomic():
+                _ensure_year(school, snapshot, calendar, today)
+        except (ApiError, IntegrityError) as exc:
+            code = exc.code if isinstance(exc, ApiError) else "CALENDAR_EXISTING_DATES_CONFLICT"
+            upcoming_conflicts.append({
+                "name": calendar["name"],
+                "start_date": calendar["dates"]["year_start"],
+                "code": code,
+            })
     if changed:
         publish_live_schedule_change(school_id=school.pk)
     policy.checked_at = timezone.now()
-    if policy.outcome != outcome:
+    if policy.outcome != outcome or policy.upcoming_conflicts != upcoming_conflicts:
         record_event(
             "MINISTRY_CALENDAR_APPLICATION",
             school=school,
             target_type="SchoolCalendarPolicy",
             target_id=policy.pk,
-            metadata={"outcome": outcome, "snapshot_id": snapshot.pk},
+            metadata={
+                "outcome": outcome, "snapshot_id": snapshot.pk,
+                "upcoming_conflicts": upcoming_conflicts,
+            },
         )
     policy.outcome = outcome
-    policy.save(update_fields=["outcome", "checked_at", "updated_at"])
+    policy.upcoming_conflicts = upcoming_conflicts
+    policy.save(update_fields=["outcome", "upcoming_conflicts", "checked_at", "updated_at"])
     return outcome
 
 
@@ -464,6 +477,7 @@ def calendar_status(*, school=None):
         "profile": policy.profile if policy else CalendarProfile.UNCONFIRMED,
         "scope_note": policy.scope_note if policy else "",
         "outcome": policy.outcome if policy else "",
+        "upcoming_conflicts": policy.upcoming_conflicts if policy else [],
         "application_checked_at": policy.checked_at if policy else None,
         "current_calendar": {key: value for key, value in current.items() if key != "events"}
         if current

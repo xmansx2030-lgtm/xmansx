@@ -36,6 +36,7 @@ from parents.services import decide_registration, submit_registration
 from schools.models import School, SchoolSettings
 from student_warnings.models import StudentWarning
 from students.models import Grade, Section, Student, StudentEnrollment
+from subscriptions.models import EntitlementKey, PlanEntitlement, SaaSPlan, SchoolSubscription
 
 
 def start_fixture_session(*, fixture_now, **kwargs):
@@ -184,6 +185,8 @@ class Command(BaseCommand):
             "email_recovery": [],
             "registration_enabled": bool(options["enable_registration"]),
         }
+        plan = SaaSPlan.objects.create(code=f"parent-e2e-{run}", name_ar="باقة اختبار بوابة الأسرة")
+        PlanEntitlement.objects.create(plan=plan, key=EntitlementKey.PARENT_PORTAL, is_enabled=True)
         for index, letter in enumerate(("a", "b", "c"), 1):
             school = School.objects.create(
                 name=f"مدرسة اختبار بوابة الأسرة {letter.upper()}",
@@ -191,6 +194,10 @@ class Command(BaseCommand):
                 feature_access={"PARENT_PORTAL": True},
             )
             with tenant_context(school_id=school.id):
+                SchoolSubscription.objects.create(
+                    school=school, plan=plan, status="ACTIVE",
+                    starts_at=now - timedelta(days=1), ends_at=now + timedelta(days=365),
+                )
                 SchoolSettings.objects.create(school=school, timezone="Asia/Riyadh")
                 year = AcademicYear.objects.create(
                     school=school,

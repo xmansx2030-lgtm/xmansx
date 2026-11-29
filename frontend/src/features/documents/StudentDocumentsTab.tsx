@@ -180,7 +180,7 @@ export function StudentDocumentsTab({ studentId }: { studentId: number }) {
           data-testid="document-form"
         >
           <div className="border-b border-teal-100 bg-[#edf6f2] px-5 py-4">
-            <p className="text-xs font-bold tracking-wide text-teal-800">مستندات الطالب</p>
+            <p className="text-xs font-bold tracking-wide text-teal-800">مستندات {studentLabel(schoolType, true)}</p>
             <h2 className="mt-1 text-lg font-bold text-slate-950">إنشاء مستند مدرسي</h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">راجع البيانات المثبتة قبل الإصدار. لا يُنشأ المستند إلا بعد المعاينة.</p>
           </div>
@@ -234,7 +234,7 @@ export function StudentDocumentsTab({ studentId }: { studentId: number }) {
                   ))}
               </select>
               {warningTypes.filter((warning) => warning.documentType === documentType).length === 0 && (
-                <span className="text-xs font-normal text-amber-800">لا يوجد إنذار صادر من هذا المستوى لهذا الطالب.</span>
+                <span className="text-xs font-normal text-amber-800">لا يوجد إنذار صادر من هذا المستوى {schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}.</span>
               )}
             </label>
           )}

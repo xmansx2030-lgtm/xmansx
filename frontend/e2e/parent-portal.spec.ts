@@ -95,7 +95,7 @@ async function registerOnPage(page: Page, school: FixtureSchool, mobile: string,
     await mobileField.fill(mobile);
   }
   await page.getByLabel("البريد الإلكتروني", { exact: true }).fill(emailForMobile(mobile));
-  await page.getByLabel("معرف الطالب المسجل لدى المدرسة").fill(options.identifier ?? school.identifier);
+  await page.getByLabel("رقم هوية الطالب المسجّل لدى المدرسة").fill(options.identifier ?? school.identifier);
   await page.getByRole("button", { name: "تقديم طلب تسجيل", exact: true }).click();
   await expect(page.getByText("تم استلام طلبك، وستقوم المدرسة بمراجعته.")).toBeVisible();
   await expect(page.getByText(school.student_name, { exact: true })).toHaveCount(0);
@@ -189,7 +189,7 @@ test("real parent lifecycle across schools, attendance, requests and private pub
       .getByLabel("تسليم التفعيل", { exact: true })
       .selectOption("MANUAL");
     await staffPage
-      .getByRole("button", { name: "حفظ القرار", exact: true })
+      .getByRole("button", { name: "اعتماد الطلب وتسليم التفعيل", exact: true })
       .click();
     const activationUrl = await staffPage
       .getByLabel("رابط التفعيل", { exact: true })
@@ -676,6 +676,7 @@ test("rejected registration and expired activation expose no child data", async 
     const receipt = await registerOnPage(page, school, fixture.rejected_mobile);
     const queue = await (await staff.get("/api/v1/staff/parents/registrations/?status=PENDING")).json() as { results: Array<{ id: number }> };
     expect((await post(staff, `/staff/parents/registrations/${queue.results[0]?.id}/decision/`, { decision: "REJECT", decision_reason: "تعذر إثبات الصفة في الاختبار الاصطناعي", verification_note: "", delivery: "MANUAL", contact_bound: false })).status()).toBe(200);
+    await page.getByRole("link", { name: "متابعة طلب سابق" }).click();
     await page.getByLabel("رمز المتابعة", { exact: true }).fill(receipt);
     await page.getByRole("button", { name: "عرض حالة الطلب" }).click();
     await expect(page.getByText("تعذر إثبات الصفة في الاختبار الاصطناعي", { exact: true })).toBeVisible();
@@ -691,6 +692,137 @@ test("rejected registration and expired activation expose no child data", async 
     expect((await page.request.get("/api/v1/parent/children/")).status()).toBe(403);
   } finally { await staff.dispose(); }
 });
+
+for (const mobile of [false, true]) {
+  test(`direct parent tracking on ${mobile ? "mobile" : "desktop"}`, async ({ browser, playwright }) => {
+    const school = fixture.schools[mobile ? 1 : 0]!;
+    const phone = mobile ? fixture.rejected_mobile : fixture.parent_mobile;
+    const context = await browser.newContext({
+      baseURL: FRONTEND_URL,
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      serviceWorkers: "block",
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    const staff = await playwright.request.newContext({ baseURL: FRONTEND_URL });
+    const managerContext = await browser.newContext({
+      baseURL: FRONTEND_URL,
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      serviceWorkers: "block",
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    try {
+      await signIn(staff, school.staff_mobile);
+      const page = await context.newPage();
+      await registerOnPage(page, school, phone);
+      const link = page.getByRole("link", { name: "متابعة طلبي" });
+      const href = (await link.getAttribute("href"))!;
+      expect(href).toMatch(/^\/parent\/track#receipt=[A-Za-z0-9_-]+$/);
+      await page.getByRole("button", { name: "نسخ رابط المتابعة" }).click();
+      await expect(page.getByText("تم نسخ الرابط.")).toBeVisible();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(new URL(href, FRONTEND_URL).href);
+      await link.click();
+      await expect(page.getByText("طلبك قيد المراجعة")).toBeVisible();
+      await page.reload();
+      await expect(page.getByText("طلبك قيد المراجعة")).toBeVisible();
+      await expect(page.getByLabel("رمز المتابعة", { exact: true })).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(mobile ? 390 : 1440);
+
+      const queue = await (await staff.get("/api/v1/staff/parents/registrations/?status=PENDING")).json() as {
+        results: Array<{ id: number; mobile_masked: string }>;
+      };
+      const requestId = queue.results.find((row) => row.mobile_masked.endsWith(phone.slice(-4)))?.id;
+      expect(requestId).toBeDefined();
+      const manager = await managerContext.newPage();
+      await signInOnPage(manager, school.staff_mobile);
+      await manager.goto("/parent-management");
+      await expect(manager.getByRole("button", { name: /تحتاج قرار المدرسة/ })).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(() => manager.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(mobile ? 390 : 1440);
+      const review = manager.getByRole("button", { name: `مراجعة الطلب #${requestId}` });
+      await review.click();
+      const dialog = manager.getByRole("dialog");
+      await dialog.getByLabel("قرار المدرسة").selectOption("NEEDS_INFO");
+      await expect(dialog.getByLabel("الطالب الذي تعتمد علاقته")).toHaveCount(0);
+      await dialog.getByLabel("المعلومات المطلوبة من ولي الأمر").fill("يرجى تحديد صلة القرابة.");
+      await dialog.getByRole("button", { name: "إرسال طلب الاستكمال" }).click();
+      await expect(dialog.getByText("تم حفظ قرار المدرسة")).toBeVisible();
+      await dialog.getByRole("button", { name: "إغلاق", exact: true }).click();
+      await page.getByRole("button", { name: "تحديث الحالة" }).click();
+      await expect(page.getByText("يرجى تحديد صلة القرابة.")).toBeVisible();
+      await page.getByLabel("المعلومات المطلوبة").fill("مقدم الطلب والد الطالب.");
+      await page.getByRole("button", { name: "إرسال الاستكمال إلى المدرسة" }).click();
+      await expect(page.getByText("طلبك قيد المراجعة")).toBeVisible();
+
+      await manager.getByRole("button", { name: "تحديث الطلبات" }).click();
+      await review.click();
+      await expect(dialog.getByText("مقدم الطلب والد الطالب.")).toBeVisible();
+      await dialog.getByLabel("الطالب الذي تعتمد علاقته").selectOption(String(school.student_id));
+      await dialog.getByLabel("توثيق التحقق من الهوية والصفة").fill("تم التحقق من هوية وصفة صاحب الطلب في بيئة الاختبار.");
+      if (mobile) {
+        await expect(dialog.getByText("جوال الطلب يختلف عن السجل المدرسي")).toBeVisible();
+        await dialog.getByRole("checkbox", { name: "ربط العلاقة برقم التواصل المدرسي الحالي" }).uncheck();
+      }
+      await dialog.getByLabel("تسليم التفعيل", { exact: true }).selectOption(mobile ? "SMS" : "MANUAL");
+      await dialog.getByRole("button", { name: "اعتماد الطلب وتسليم التفعيل" }).click();
+      await expect(dialog.getByText("تم حفظ قرار المدرسة")).toBeVisible();
+      await page.getByRole("button", { name: "تحديث الحالة" }).click();
+      await expect(page.getByText("وافقت المدرسة على الطلب")).toBeVisible();
+      if (mobile) {
+        await expect(dialog.getByRole("status").filter({ hasText: "تعذر إرسال رسالة التفعيل" })).toBeVisible();
+        await expect(page.getByText(/تعذّر إرسال رسالة التفعيل/)).toBeVisible();
+        await dialog.getByRole("button", { name: "إغلاق", exact: true }).click();
+        await manager.getByRole("button", { name: /طلبات معتمدة/ }).click();
+        await manager.getByRole("button", { name: `متابعة التفعيل #${requestId}` }).click();
+        await dialog.getByText("إعادة تسليم رابط التفعيل", { exact: true }).click();
+        await expect(dialog.getByLabel("رقم طلب التسجيل المعتمد")).toHaveCount(0);
+        await dialog.getByLabel("طريقة إعادة تسليم التفعيل").selectOption("MANUAL");
+        await dialog.getByLabel("توثيق التحقق الحديث من صاحب الصفة").fill("تم التحقق حضورياً لإعادة تسليم التفعيل في بيئة الاختبار.");
+        await dialog.getByRole("button", { name: "إصدار وتسليم تفعيل جديد" }).click();
+        await expect(dialog.getByLabel("رابط التفعيل", { exact: true })).toBeVisible();
+        await page.getByRole("button", { name: "تحديث الحالة" }).click();
+      }
+      await expect(page.getByText(/لاستلام رابط التفعيل الشخصي/)).toBeVisible();
+      await expect(page.getByText(school.student_name, { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: /التفعيل/ })).toHaveCount(0);
+
+      const activationField = dialog.getByLabel("رابط التفعيل", { exact: true });
+      const activationUrl = await activationField.inputValue();
+      await manager.bringToFront();
+      await dialog.getByRole("button", { name: "نسخ رابط التفعيل" }).click();
+      await expect(dialog.getByText("تم نسخ رابط التفعيل.")).toBeVisible();
+      await page.goto(activationUrl);
+      const newPassword = page.getByLabel("كلمة المرور الجديدة", { exact: true });
+      const currentMobile = page.getByLabel("رقم جوال الحساب الحالي");
+      await expect(newPassword.or(currentMobile)).toBeVisible();
+      if (await newPassword.isVisible()) {
+        await newPassword.fill(password!);
+        await page.getByLabel("تأكيد كلمة المرور", { exact: true }).fill(password!);
+        await page.getByRole("button", { name: "إنشاء الحساب وتفعيل العلاقة" }).click();
+      } else {
+        await currentMobile.fill(phone);
+        await page.getByLabel("كلمة المرور الحالية").fill(password!);
+        await page.getByRole("button", { name: "الدخول واستكمال التفعيل" }).click();
+        await page.getByRole("button", { name: "ربط الابن بحسابي" }).click();
+      }
+      await expect(page).toHaveURL(/\/parent$/);
+      await page.goto(href);
+      await expect(page.getByText("تم تفعيل حسابك وربط الطالب")).toBeVisible();
+      await page.getByRole("link", { name: "فتح بوابة ولي الأمر" }).click();
+      await expect(page.getByText(school.student_name, { exact: true }).first()).toBeVisible();
+      await dialog.getByRole("button", { name: "تحديث الحالة" }).click();
+      await expect(dialog.getByText("تم تفعيل الحساب")).toBeVisible();
+      await expect(activationField).toHaveCount(0);
+      await expect(dialog.getByText("إعادة تسليم رابط التفعيل", { exact: true })).toHaveCount(0);
+    } finally {
+      await staff.dispose();
+      await context.close();
+      await managerContext.close();
+    }
+  });
+}
 
 test("production service worker keeps private data unavailable after suspension and offline reload", async ({ page, context, playwright }) => {
   if (process.env.PARENT_E2E_PREVIEW !== "1") throw new Error("Offline privacy requires PARENT_E2E_PREVIEW=1 and a built production PWA.");

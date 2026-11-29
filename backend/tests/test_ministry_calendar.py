@@ -2,7 +2,8 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from copy import deepcopy
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -25,14 +26,18 @@ from academics.services.ministry_calendar import (
     sync_ministry_calendar,
 )
 from academics.services.ministry_source import (
+    SOURCE_PAGE,
     MinistrySourceError,
     _NoRedirect,
     fetch_ministry_calendar,
     normalize_documents,
+    parse_calendar_page,
     read_document,
 )
 from accounts.models import User
 from attendance.models import AttendanceDayContext, AttendanceSession
+from attendance.services.day_context import build_day_schedule_snapshot
+from attendance.services.periods import get_current_attendance_period
 from audit.models import AuditLog
 from common.tenant_rls import clear_tenant_context, tenant_context
 from students.models import Grade, Section, Student, StudentEnrollment
@@ -179,15 +184,52 @@ def test_source_redirect_rejected():
         _NoRedirect().redirect_request(None, None, 302, "redirect", {}, "https://example.com/")
 
 
-def test_fetch_deduplicates_unchanged_events_despite_dynamic_html(source_documents):
-    with patch("academics.services.ministry_source.read_document", side_effect=source_documents):
-        first = fetch_ministry_calendar()[0]
-    for document in source_documents:
-        document["sha256"] = "changed-page-state"
-        document["rows"].reverse()
-    with patch("academics.services.ministry_source.read_document", side_effect=source_documents):
+def _calendar_markup(milestones, page_counter):
+    rows = [
+        f'<li data-calendar-milestone data-date="{day}">'
+        f'<time data-calendar-hijri datetime="{day}"> 10 صفر </time>'
+        f'<span data-calendar-title>{title}</span></li>'
+        for day, title in milestones
+    ]
+    return (f"<span>{page_counter}</span><ul>{''.join(rows)}</ul>").encode()
+
+
+def test_fetch_current_page_deduplicates_unchanged_milestones_and_reads_holiday_ranges():
+    milestones = [
+        ("2026-08-23", "بداية العام الدراسي"),
+        ("2026-11-20", "بداية إجازة الخريف"),
+        ("2026-11-28", "بداية الدراسة بعد إجازة الخريف"),
+        ("2027-01-08", "إجازة منتصف العام الدراسي"),
+        ("2027-02-26", "إجازة عيد الفطر"),
+        ("2027-06-24", "بداية إجازة نهاية العام الدراسي (نهاية دوام)"),
+        ("2027-08-22", "بداية العام الدراسي"),
+    ]
+    first_doc = parse_calendar_page(_calendar_markup(milestones, 10))
+    second_doc = parse_calendar_page(_calendar_markup(reversed(milestones), 20))
+    with patch(
+        "academics.services.ministry_source.read_document", return_value=first_doc,
+    ) as read:
+        first, documents, calendars = fetch_ministry_calendar()
+    read.assert_called_once_with(SOURCE_PAGE)
+    with patch("academics.services.ministry_source.read_document", return_value=second_doc):
         second = fetch_ministry_calendar()[0]
+    assert first_doc["sha256"] != second_doc["sha256"]
     assert first == second
+    assert documents[0]["url"] == SOURCE_PAGE
+    current, future = calendars
+    assert current["status"] == "READY" and future["status"] == "INCOMPLETE"
+    assert current["evidence"]["year_start"]["hijri_date"] == "10 صفر"
+    assert current["evidence"]["year_start"]["url"] == SOURCE_PAGE
+    assert [(h["start"], h["end"]) for h in current["holidays"]] == [
+        ("2026-11-20", "2026-11-27"),
+        ("2027-01-08", "2027-01-16"),
+        ("2027-02-26", "2027-03-13"),
+    ]
+
+
+def test_current_page_rejects_invalid_milestone():
+    with pytest.raises(MinistrySourceError, match="MINISTRY_INVALID_EVENT"):
+        parse_calendar_page(_calendar_markup([("2027-02-31", "إجازة")], 1))
 
 
 @pytest.mark.django_db
@@ -592,6 +634,119 @@ def test_started_attendance_defers_year_switch_to_next_day(
         ).academic_year_id
         == new.pk
     )
+
+
+@pytest.mark.django_db
+def test_conflicting_future_year_does_not_rollback_current_year(
+    role_client, official_snapshot, monkeypatch,
+):
+    local_time = datetime(2026, 11, 29, 9, 5, tzinfo=ZoneInfo("Asia/Riyadh"))
+    monkeypatch.setattr(timezone, "now", lambda: local_time)
+    manager, school, _ = role_client(["SCHOOL_MANAGER"])
+    policy = _policy(school)
+    current = next(row for row in official_snapshot.calendars if row["name"] == "2026/2027")
+    future = deepcopy(current)
+    future["name"] = "2027/2028"
+    future["dates"] = {
+        field: date.fromisoformat(value).replace(year=int(value[:4]) + 1).isoformat()
+        for field, value in current["dates"].items()
+    }
+    official_snapshot.calendars = [current, future]
+    official_snapshot.save(update_fields=["calendars"])
+    MinistryCalendarSync.objects.create(
+        key="NATIONAL", snapshot=official_snapshot, succeeded_at=timezone.now(),
+    )
+    conflicting = AcademicYear.objects.create(
+        school=school,
+        name="عام قادم متعارض",
+        start_date=date(2027, 8, 22),
+        end_date=date(2028, 6, 10),
+        status="UPCOMING",
+    )
+
+    for _ in range(2):
+        assert apply_school_calendar(
+            school=school, snapshot=official_snapshot, today=date(2026, 11, 29),
+        ) == "APPLIED"
+
+    active = AcademicYear.objects.get(school=school, status="ACTIVE")
+    assert active.start_date == date(2026, 8, 23)
+    assert active.semesters.get(status="ACTIVE").sequence == 1
+    conflicting.refresh_from_db()
+    assert conflicting.status == "UPCOMING" and conflicting.ministry_snapshot_id is None
+    policy.refresh_from_db()
+    assert policy.outcome == "APPLIED"
+    assert policy.upcoming_conflicts == [{
+        "name": "2027/2028",
+        "start_date": "2027-08-23",
+        "code": "CALENDAR_EXISTING_DATES_CONFLICT",
+    }]
+    status = manager.get("/api/v1/school/ministry-calendar/")
+    assert status.status_code == 200
+    assert status.json()["outcome"] == "APPLIED"
+    assert status.json()["upcoming_conflicts"] == policy.upcoming_conflicts
+    application_events = AuditLog.objects.filter(
+        school=school, action="MINISTRY_CALENDAR_APPLICATION",
+    )
+    assert application_events.count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("holiday", [
+    date(2026, 9, 23),
+    date(2026, 11, 22),
+    date(2027, 1, 10),
+    date(2027, 2, 22),
+    date(2027, 3, 7),
+    date(2027, 5, 16),
+    date(2027, 7, 4),
+])
+def test_national_holidays_block_teacher_and_admin_preparation(
+    role_client, official_snapshot, monkeypatch, holiday,
+):
+    local_time = datetime.combine(holiday, time(9, 5), tzinfo=ZoneInfo("Asia/Riyadh"))
+    monkeypatch.setattr(timezone, "now", lambda: local_time)
+    teacher, school, _ = role_client(["TEACHER"])
+    env = setup_attendance_env(school)
+    _policy(school)
+    activation_day = min(holiday, date(2027, 6, 23))
+    if holiday == date(2027, 1, 10):
+        activation_day = date(2027, 1, 7)
+    else:
+        MinistryCalendarSync.objects.create(
+            key="NATIONAL", snapshot=official_snapshot, succeeded_at=timezone.now(),
+        )
+    assert apply_school_calendar(
+        school=school, snapshot=official_snapshot, today=activation_day,
+    ) == "APPLIED"
+    if holiday == date(2027, 1, 10):
+        outcome = apply_school_calendar(school=school, snapshot=official_snapshot)
+        assert outcome == "BETWEEN_SEMESTERS"
+        assert not Semester.objects.filter(school=school, status="ACTIVE").exists()
+    assert get_current_attendance_period(school) == (None, holiday)
+    assert not build_day_schedule_snapshot(school, holiday)["is_school_day"]
+
+    payload = {"section_id": env["section"].pk}
+    responses = [
+        teacher.post(
+            "/api/v1/attendance/sessions/start/", payload, content_type="application/json",
+        ),
+    ]
+    for role in ("SCHOOL_MANAGER", "VICE_PRINCIPAL"):
+        leader, _, _ = role_client([role], school=school)
+        preview = leader.get("/api/v1/attendance/preparation/today/")
+        assert preview.status_code == 200, preview.json()
+        assert preview.json()["is_school_day"] is False
+        assert preview.json()["periods"] == []
+        responses.append(leader.post(
+            "/api/v1/attendance/admin/sessions/start/",
+            {**payload, "date": holiday.isoformat(), "period_sequence": env["period"].sequence},
+            content_type="application/json",
+        ))
+    for response in responses:
+        assert response.status_code == 409, response.json()
+        assert response.json()["code"] == "ATTENDANCE_NON_TEACHING_DAY"
+    assert not AttendanceSession.objects.filter(school=school).exists()
 
 
 @pytest.mark.django_db

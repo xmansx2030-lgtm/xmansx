@@ -182,7 +182,7 @@ def issue_student_warning(
         if level_state["state"] == "ISSUED":
             raise ApiError(
                 "WARNING_ALREADY_ISSUED",
-                "تم إصدار هذا المستوى من الإنذار للطالب مسبقاً.",
+                "صدر إنذار بهذا المستوى لهذا السجل مسبقًا.",
                 status_code=409,
             )
         raise ApiError(
@@ -224,7 +224,7 @@ def issue_student_warning(
         # الحكم النهائي من قاعدة البيانات (نقر مزدوج/تزامن) — إنذار واحد لا اثنان
         raise ApiError(
             "WARNING_ALREADY_ISSUED",
-            "تم إصدار هذا المستوى من الإنذار للطالب مسبقاً.",
+            "صدر إنذار بهذا المستوى لهذا السجل مسبقًا.",
             status_code=409,
         ) from None
 

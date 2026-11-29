@@ -162,7 +162,7 @@ export function MyReferralsPage() {
       <PageHeader
         icon={Send}
         eyebrow={`مساحة ${roleLabel("TEACHER", schoolType)}`}
-        title="إحالات الطلاب"
+        title={`إحالات ${studentPlural}`}
         description={`أرسل إحالة إلى الوكيل المسؤول وتابع مسارها حتى الإغلاق أو تحويلها إلى ${counselorLabel}.`}
         tone="teacher"
         actions={(
@@ -265,7 +265,7 @@ export function MyReferralsPage() {
             {candidates.isPending && <Spinner label={`جارٍ تحميل ${studentPlural}...`} />}
             {candidates.isError && <div className="space-y-2"><ErrorState error={candidates.error} /><Button variant="secondary" onClick={() => void candidates.refetch()}>إعادة البحث</Button></div>}
             {candidates.isSuccess && candidates.data.results.length === 0 && (
-              <EmptyState title={`لا يوجد ${studentSingular} مطابق`} description="غيّر الاسم أو اختر صفًا أو فصلًا آخر." compact />
+              <EmptyState title={schoolType === "GIRLS" ? "لا توجد طالبة مطابقة" : "لا يوجد طالب مطابق"} description="غيّر الاسم أو اختر صفًا أو فصلًا آخر." compact />
             )}
             {candidates.isSuccess && candidates.data.results.length > 0 && (
               <div className="space-y-3">
@@ -343,7 +343,7 @@ export function MyReferralsPage() {
             {list.isPending && <Spinner label="جارٍ تحميل الإحالات..." />}
             {list.isError && <div className="space-y-2"><ErrorState error={list.error} /><Button variant="secondary" onClick={() => void list.refetch()}>إعادة المحاولة</Button></div>}
             {list.isSuccess && rows.length === 0 && (
-              <EmptyState title="لا توجد إحالات" description="لم تنشئ أي إحالة بعد. اختر الطالب من نموذج التحويل للبدء." testId="no-referrals" compact />
+              <EmptyState title="لا توجد إحالات" description={`لم تنشئ أي إحالة بعد. اختر ${studentLabel(schoolType, true)} من نموذج التحويل للبدء.`} testId="no-referrals" compact />
             )}
             {list.isSuccess && (
               <>

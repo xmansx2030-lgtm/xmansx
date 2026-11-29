@@ -14,6 +14,7 @@ from academics.models import (
     BellPeriod,
     SchoolWeekDay,
 )
+from academics.services.ministry_days import is_ministry_non_teaching_day
 from attendance.models import AttendanceDayContext
 from attendance.services.periods import _PY_TO_SCHOOL_WEEKDAY
 from schools.services.settings import get_or_create_settings
@@ -21,6 +22,8 @@ from schools.services.settings import get_or_create_settings
 
 def build_day_schedule_snapshot(school, attendance_date: date) -> dict:
     """‏snapshot جدول اليوم من الجدول الحي — يستدعى مرة واحدة وقت الإنشاء فقط."""
+    if is_ministry_non_teaching_day(school, attendance_date):
+        return {"schedule_name": None, "is_school_day": False, "periods": []}
     school_weekday = _PY_TO_SCHOOL_WEEKDAY[attendance_date.weekday()]
     week_day = (
         SchoolWeekDay.objects.filter(school=school, weekday=school_weekday)

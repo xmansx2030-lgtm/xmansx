@@ -46,7 +46,7 @@ export function DeputyTasksPage() {
   const schoolStudents = studentPluralLabel(schoolType);
   const role = roleLabel("VICE_PRINCIPAL", schoolType);
   const term = searchableText(search);
-  const items = schoolNavigation(me?.roles ?? [], me?.capabilities ?? []).flatMap((item) => {
+  const items = schoolNavigation(me?.roles ?? [], me?.capabilities ?? [], me?.school_parent_portal_enabled === true).flatMap((item) => {
     const task = TASKS[item.to];
     if (!task) return [];
     const label = item.to === "/students" ? `سجل ${schoolStudents}` : item.label;

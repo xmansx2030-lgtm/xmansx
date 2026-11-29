@@ -67,7 +67,7 @@ describe("verified recovery email and parent-only access", () => {
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText("اسم ولي الأمر"), "ولي الأمر");
     await user.type(screen.getByLabelText("رقم الجوال"), "0551234567");
-    await user.type(screen.getByLabelText("معرف الطالب المسجل لدى المدرسة"), "synthetic-student");
+    await user.type(screen.getByLabelText("رقم هوية الطالب المسجّل لدى المدرسة"), "synthetic-student");
     const email = screen.getByLabelText("البريد الإلكتروني");
     expect(email).toBeRequired();
     expect(email).toHaveAttribute("type", "email");

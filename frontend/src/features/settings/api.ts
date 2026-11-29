@@ -69,6 +69,7 @@ export interface MinistryCalendarStatus {
   profile: "UNCONFIRMED" | "NATIONAL" | "EXCEPTION";
   scope_note: string;
   outcome: string;
+  upcoming_conflicts?: Array<{ name: string; start_date: string; code: string }>;
   current_calendar: MinistryCalendar | null;
   calendars: MinistryCalendar[];
 }

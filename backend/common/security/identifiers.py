@@ -30,7 +30,7 @@ NATIONAL_ID_RE = re.compile(r"^[12]\d{9}$")
 
 INVALID_NATIONAL_ID_MESSAGE = "رقم الهوية/الإقامة غير صحيح. يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2."
 INVALID_STUDENT_IDENTIFIER_MESSAGE = (
-    "رقم الطالب غير صالح. أدخل رقم هوية أو إقامة أو جواز سفر "
+    "رقم الوثيقة غير صالح. أدخل رقم هوية أو إقامة أو جواز سفر "
     "من 6 إلى 20 حرفًا أو رقمًا."
 )
 STUDENT_IDENTIFIER_RE = re.compile(r"^[A-Z0-9]{6,20}$")

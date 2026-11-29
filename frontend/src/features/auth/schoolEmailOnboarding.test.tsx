@@ -126,7 +126,7 @@ describe("old school account email completion", () => {
     });
     renderApp("/parent-management?tab=registrations");
     expect(await screen.findByRole("heading", { name: "إدارة أولياء الأمور" })).toBeVisible();
-    expect(await screen.findByText("لا توجد طلبات تسجيل")).toBeVisible();
+    expect(await screen.findByText("لا توجد طلبات تحتاج قرارًا")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "إكمال البريد الإلكتروني" })).toBeNull();
   });
 

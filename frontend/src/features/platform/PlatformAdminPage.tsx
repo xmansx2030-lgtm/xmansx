@@ -80,6 +80,7 @@ const FEATURE_KEYS = [
   "REFERRALS",
   "COUNSELING",
   "EXECUTIVE_DASHBOARD",
+  "PARENT_PORTAL",
 ] as const;
 
 const STATUS_LABELS: Record<string, string> = {
@@ -105,6 +106,7 @@ const ENTITLEMENT_LABELS: Record<string, string> = {
   REFERRALS: "الإحالات",
   COUNSELING: "الإرشاد الطلابي",
   EXECUTIVE_DASHBOARD: "لوحة المؤشرات التنفيذية",
+  PARENT_PORTAL: "بوابة ولي الأمر",
 };
 const USAGE_LABELS = { students: "الطلاب", staff: "الموظفون", devices: "الأجهزة", storage: "التخزين (GB)" } as const;
 
@@ -718,7 +720,9 @@ const DEFAULT_PLAN_FORM = {
   max_devices: "5",
   max_storage_gb: "10",
 };
-const DEFAULT_PLAN_FEATURES = Object.fromEntries(FEATURE_KEYS.map((key) => [key, true]));
+const DEFAULT_PLAN_FEATURES = Object.fromEntries(
+  FEATURE_KEYS.map((key) => [key, key !== "PARENT_PORTAL"]),
+);
 
 function PlanForm({ plans, canManage }: { plans: Plan[]; canManage: boolean }) {
   const queryClient = useQueryClient();
@@ -779,7 +783,7 @@ function PlanForm({ plans, canManage }: { plans: Plan[]; canManage: boolean }) {
       max_storage_gb: String(plan.entitlements.MAX_STORAGE_GB ?? ""),
     } : DEFAULT_PLAN_FORM);
     setFeatures(
-      plan ? Object.fromEntries(FEATURE_KEYS.map((key) => [key, Boolean(plan.entitlements[key] ?? true)])) : DEFAULT_PLAN_FEATURES,
+      plan ? Object.fromEntries(FEATURE_KEYS.map((key) => [key, Boolean(plan.entitlements[key] ?? DEFAULT_PLAN_FEATURES[key])])) : DEFAULT_PLAN_FEATURES,
     );
   }
 
@@ -793,7 +797,7 @@ function PlanForm({ plans, canManage }: { plans: Plan[]; canManage: boolean }) {
       if (!editing || limit !== (editing.entitlements[key] ?? null)) entitlements[key] = limit;
     }
     for (const key of FEATURE_KEYS) {
-      if (!editing || features[key] !== (editing.entitlements[key] ?? true)) entitlements[key] = features[key]!;
+      if (!editing || features[key] !== (editing.entitlements[key] ?? DEFAULT_PLAN_FEATURES[key])) entitlements[key] = features[key]!;
     }
     save.mutate({
       ...(editing ? {} : { code: form.code }),
@@ -835,13 +839,16 @@ function PlanForm({ plans, canManage }: { plans: Plan[]; canManage: boolean }) {
           </label>
         ))}
         <fieldset className="grid gap-2 rounded-2xl bg-slate-50 p-3 sm:col-span-2 md:grid-cols-3 2xl:col-span-4">
-          <legend className="px-1 text-sm font-black text-slate-800">المزايا المتاحة</legend>
+          <legend className="px-1 text-sm font-black text-slate-800">المزايا المتاحة للتحكم فيها</legend>
           {FEATURE_KEYS.map((key) => (
             <label key={key} className="flex min-h-10 items-center gap-2 rounded-xl bg-white px-3 text-sm text-slate-700">
               <input className="size-4" type="checkbox" checked={features[key]} onChange={(e) => setFeatures({ ...features, [key]: e.target.checked })} />
               {ENTITLEMENT_LABELS[key]}
             </label>
           ))}
+          <p className="text-xs leading-5 text-slate-600 md:col-span-3">
+            تغيير «بوابة ولي الأمر» يسري على المدارس المشتركة في هذه الباقة.
+          </p>
         </fieldset>
         <div className="grid gap-2 sm:col-span-2 sm:flex 2xl:col-span-4">
           <Button className="w-full sm:w-auto" type="submit">{save.isPending ? "جارٍ الحفظ..." : editing ? "حفظ التعديل" : "إنشاء باقة"}</Button>

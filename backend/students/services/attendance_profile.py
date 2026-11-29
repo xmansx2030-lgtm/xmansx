@@ -13,6 +13,7 @@ from attendance.models import (
     DailyAbsenceStatus,
     DailyAttendanceSummary,
 )
+from schools.models import SchoolType
 from students.models import Student
 
 MAX_PROFILE_DAYS = 366
@@ -36,6 +37,31 @@ MARK_LABELS = {
     "PRESENT": "حاضر",
     "NOT_RECORDED": "لم يعتمد تحضير الحصة",
 }
+GIRLS_STATUS_LABELS = {
+    "ACTIVE": "نشطة",
+    "GRADUATED": "متخرجة",
+    "TRANSFERRED": "منقولة",
+    "WITHDRAWN": "منسحبة",
+    "INACTIVE": "غير نشطة",
+    "ARCHIVED": "مؤرشفة",
+}
+GIRLS_ABSENCE_LABELS = {
+    **ABSENCE_LABELS,
+    DailyAbsenceStatus.FULL: "غائبة يومًا كاملًا",
+    DailyAbsenceStatus.PARTIAL: "حاضرة مع غياب جزئي",
+    DailyAbsenceStatus.NONE: "حاضرة",
+}
+GIRLS_MARK_LABELS = {**MARK_LABELS, AttendanceMarkStatus.ABSENT: "غائبة", "PRESENT": "حاضرة"}
+
+
+def absence_label(status: str, school_type: str) -> str:
+    labels = GIRLS_ABSENCE_LABELS if school_type == SchoolType.GIRLS else ABSENCE_LABELS
+    return labels.get(status, status)
+
+
+def mark_label(status: str, school_type: str) -> str:
+    labels = GIRLS_MARK_LABELS if school_type == SchoolType.GIRLS else MARK_LABELS
+    return labels.get(status, status)
 
 
 def validate_profile_range(from_date: date, to_date: date) -> None:
@@ -72,13 +98,14 @@ def _current_enrollment(student: Student, *, on_date: date | None = None):
     )
 
 
-def serialize_student_header(student: Student) -> dict:
+def serialize_student_header(student: Student, *, school_type: str) -> dict:
     enrollment = _current_enrollment(student)
+    labels = GIRLS_STATUS_LABELS if school_type == SchoolType.GIRLS else STATUS_LABELS
     return {
         "id": student.id,
         "full_name": student.full_name,
         "status": student.status,
-        "status_label": STATUS_LABELS.get(student.status, student.status),
+        "status_label": labels.get(student.status, student.status),
         "national_id_masked": student.national_id_masked,
         "student_number": student.student_number,
         "grade": {"id": enrollment.grade_id, "name": enrollment.grade.name}
@@ -150,7 +177,7 @@ def get_daily_history(*, school, student: Student, from_date: date, to_date: dat
     ).select_related("section__grade").order_by("-attendance_date")
 
 
-def _mark_payload(mark: AttendanceMark | None, *, submitted: bool) -> dict:
+def _mark_payload(mark: AttendanceMark | None, *, submitted: bool, school_type: str) -> dict:
     if mark is None and not submitted:
         status = "NOT_RECORDED"
     elif mark is None:
@@ -159,7 +186,7 @@ def _mark_payload(mark: AttendanceMark | None, *, submitted: bool) -> dict:
         status = mark.status
     return {
         "status": status,
-        "status_label": MARK_LABELS[status],
+        "status_label": mark_label(status, school_type),
     }
 
 
@@ -208,7 +235,7 @@ def get_day_detail(*, school, student: Student, attendance_date: date) -> dict:
             if session
             else None
         )
-        payload = _mark_payload(mark, submitted=session is not None)
+        payload = _mark_payload(mark, submitted=session is not None, school_type=school.school_type)
         payload["excused"] = (
             session.id in excused_ids
             if mark is not None and mark.status == AttendanceMarkStatus.ABSENT
@@ -246,7 +273,7 @@ def get_day_detail(*, school, student: Student, attendance_date: date) -> dict:
     return {
         "date": attendance_date.isoformat(),
         "absence_status": absence_status,
-        "absence_status_label": ABSENCE_LABELS[absence_status],
+        "absence_status_label": absence_label(absence_status, school.school_type),
         "section": {
             "id": section.id,
             "name": section.name,

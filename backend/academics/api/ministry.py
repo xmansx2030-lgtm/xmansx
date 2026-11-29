@@ -22,6 +22,12 @@ class CalendarScopeInput(serializers.Serializer):
     scope_note = serializers.CharField(max_length=500, allow_blank=True)
 
 
+class UpcomingCalendarConflictOutput(serializers.Serializer):
+    name = serializers.CharField()
+    start_date = serializers.DateField()
+    code = serializers.CharField()
+
+
 class MinistryStatusOutput(serializers.Serializer):
     source_url = serializers.URLField()
     automatic_enabled = serializers.BooleanField()
@@ -33,6 +39,7 @@ class MinistryStatusOutput(serializers.Serializer):
     profile = serializers.ChoiceField(choices=CalendarProfile.choices)
     scope_note = serializers.CharField(allow_blank=True)
     outcome = serializers.CharField(allow_blank=True)
+    upcoming_conflicts = UpcomingCalendarConflictOutput(many=True)
     current_calendar = serializers.JSONField(allow_null=True)
     calendars = serializers.ListField(child=serializers.JSONField())
 

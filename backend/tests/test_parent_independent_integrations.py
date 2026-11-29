@@ -229,8 +229,8 @@ def test_real_nobypass_role_cannot_reassign_approved_relation_identity(
     make_user,
     field,
 ):
-    school = make_school()
-    other_school = make_school()
+    school = make_school(parent_portal=True)
+    other_school = make_school(parent_portal=True)
     owner = make_user("0551100001")
     other_owner = make_user("0551100002")
     actor = make_user("0551100003")

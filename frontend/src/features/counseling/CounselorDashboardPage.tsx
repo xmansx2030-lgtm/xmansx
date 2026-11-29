@@ -238,7 +238,7 @@ export function CounselorDashboardPage() {
         <>
         <div className="hidden overflow-x-auto overscroll-x-contain rounded-3xl border border-slate-200 bg-white shadow-sm lg:block" role="region" aria-label="جدول حالات الإرشاد" tabIndex={0}>
           <table className="w-full min-w-[960px] text-sm">
-            <caption className="sr-only">حالات الإرشاد: الطالب والصف وسبب الإحالة والمرشد والحالة وآخر نشاط والإجراء القادم</caption>
+            <caption className="sr-only">حالات الإرشاد، {studentLabel(schoolType, true)} والصف وسبب الإحالة و{roleLabel("COUNSELOR", schoolType)} والحالة وآخر نشاط والإجراء القادم</caption>
             <thead className="bg-slate-50 text-slate-600">
               <tr>
                 <th className="p-3 text-start">{studentLabel(schoolType, true)}</th>

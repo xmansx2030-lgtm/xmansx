@@ -15,7 +15,9 @@ from datetime import datetime, timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone as dj_timezone
 
+from academics.ministry_models import CalendarProfile, SchoolCalendarPolicy
 from academics.models import AcademicYear, AcademicYearStatus, Semester, SemesterStatus
+from academics.services.ministry_days import is_ministry_non_teaching_day
 from attendance.models import (
     AttendanceChange,
     AttendanceMark,
@@ -26,6 +28,7 @@ from attendance.models import (
 from attendance.services.periods import (
     build_period_snapshot,
     get_current_attendance_period,
+    school_now,
 )
 from audit.models import AuditAction
 from audit.services import record_event
@@ -75,9 +78,6 @@ def start_session(
     expected_date=None, expected_period_sequence=None,
 ) -> tuple[AttendanceSession, list[dict], bool]:
     # Only managed schools serialize first attendance with a calendar transition.
-    from academics.ministry_models import CalendarProfile, SchoolCalendarPolicy
-    from schools.models import School
-
     kwargs = {
         "membership": membership,
         "section": section,
@@ -93,6 +93,12 @@ def start_session(
     ).exists():
         with transaction.atomic():
             School.objects.select_for_update().get(pk=school.pk)
+            if is_ministry_non_teaching_day(school, school_now(school).date()):
+                raise ApiError(
+                    "ATTENDANCE_NON_TEACHING_DAY",
+                    "لا يمكن فتح التحضير في إجازة دراسية.",
+                    status_code=409,
+                )
             return _start_session(school=school, **kwargs)
     return _start_session(school=school, **kwargs)
 

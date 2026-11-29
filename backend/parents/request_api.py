@@ -19,12 +19,12 @@ from counseling.models import CaseEventType, CounselorCase
 from documents.models import GeneratedDocument
 from documents.services.generation import open_for_download
 from excuses.models import ExcuseReasonType
-from memberships.api_base import SchoolScopedAPIView
 from memberships.models import SchoolRole
 from parents import request_serializers as output
 from parents import request_services as services
 from parents.access import (
     ParentAPIView,
+    ParentPortalStaffView,
     not_found,
     owned_relation_index,
     parent_school_read,
@@ -1048,8 +1048,7 @@ def _staff_request_row(obj, reviewer_id):
     return correction_row(obj, staff=True, reviewer_id=reviewer_id)
 
 
-class StaffRequestsView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffRequestsView(ParentPortalStaffView):
     read_roles = write_roles = REVIEW_ROLES
 
     @extend_schema(
@@ -1113,8 +1112,7 @@ class StaffRequestsView(SchoolScopedAPIView):
         return Response(payload)
 
 
-class StaffExcuseDetailView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffExcuseDetailView(ParentPortalStaffView):
     read_roles = write_roles = REVIEW_ROLES
     model = ParentExcuseRequest
 
@@ -1139,8 +1137,7 @@ class StaffCorrectionDetailView(StaffExcuseDetailView):
     model = AttendanceCorrectionRequest
 
 
-class StaffRequestDetailView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffRequestDetailView(ParentPortalStaffView):
     read_roles = REVIEW_ROLES
     http_method_names = ["get", "head", "options"]
 
@@ -1154,8 +1151,7 @@ class StaffRequestDetailView(SchoolScopedAPIView):
         return Response(_staff_request_row(obj, request.user.id))
 
 
-class StaffExcuseDecisionView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffExcuseDecisionView(ParentPortalStaffView):
     read_roles = write_roles = REVIEW_ROLES
     model = ParentExcuseRequest
 
@@ -1179,8 +1175,7 @@ class StaffCorrectionDecisionView(StaffExcuseDecisionView):
     model = AttendanceCorrectionRequest
 
 
-class StaffAttachmentDownloadView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffAttachmentDownloadView(ParentPortalStaffView):
     read_roles = write_roles = REVIEW_ROLES
 
     @extend_schema(
@@ -1210,8 +1205,7 @@ class StaffAttachmentDownloadView(SchoolScopedAPIView):
         )
 
 
-class StaffPublicationsView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffPublicationsView(ParentPortalStaffView):
     read_roles = write_roles = (*REVIEW_ROLES, SchoolRole.COUNSELOR)
 
     @extend_schema(
@@ -1289,8 +1283,7 @@ class StaffPublicationsView(SchoolScopedAPIView):
         return Response(publication_row(obj, staff=True), status=201)
 
 
-class StaffPublicationRevokeView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffPublicationRevokeView(ParentPortalStaffView):
     read_roles = write_roles = (*REVIEW_ROLES, SchoolRole.COUNSELOR)
 
     @extend_schema(request=ReasonSerializer, responses=output.StaffPublicationOutputSerializer)
@@ -1305,8 +1298,7 @@ class StaffPublicationRevokeView(SchoolScopedAPIView):
         return Response(publication_row(obj, staff=True))
 
 
-class StaffAcknowledgementsView(SchoolScopedAPIView):
-    feature_key = "PARENT_PORTAL"
+class StaffAcknowledgementsView(ParentPortalStaffView):
     read_roles = write_roles = REVIEW_ROLES
 
     @extend_schema(

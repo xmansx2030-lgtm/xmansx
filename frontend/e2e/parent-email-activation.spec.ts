@@ -51,7 +51,7 @@ for (const [index, viewport] of viewports.entries()) {
       await page.goto(owner.registration_path);
       await page.getByLabel("اسم ولي الأمر", { exact: true }).fill(name);
       await page.getByLabel("رقم الجوال", { exact: true }).fill(owner.mobile);
-      await page.getByLabel("معرف الطالب المسجل لدى المدرسة").fill(owner.identifier);
+      await page.getByLabel("رقم هوية الطالب المسجّل لدى المدرسة").fill(owner.identifier);
       await page.getByLabel("البريد الإلكتروني", { exact: true }).fill(owner.email);
       await page.getByRole("button", { name: "تقديم طلب تسجيل", exact: true }).click();
       await expect(page.getByText("تم استلام طلبك، وستقوم المدرسة بمراجعته.", { exact: true })).toBeVisible();

@@ -48,11 +48,11 @@ def set_student_status(
     request=None,
 ) -> Student:
     if new_status not in ALLOWED_TARGET_STATUSES:
-        raise ApiError("VALIDATION_ERROR", "حالة الطالب المطلوبة غير معروفة.")
+        raise ApiError("VALIDATION_ERROR", "الحالة المطلوبة غير معروفة.")
     if student.merged_into_id:
         raise ApiError(
             "STUDENT_MERGED",
-            "هذا سجل قديم مدمج؛ استخدم سجل الطالب المعتمد بدل إعادة تنشيطه.",
+            "هذا سجل قديم مدمج. استخدم السجل المعتمد.",
         )
     old_status = student.status
     if old_status == new_status:

@@ -17,6 +17,7 @@ export function actionableOverdue(summary: TodayOperations["summary"] | undefine
 
 interface DeputyWorkspaceProps {
   schoolType: SchoolType;
+  parentPortalEnabled: boolean;
   today?: TodayOperations;
   loading: boolean;
   refreshing: boolean;
@@ -24,7 +25,7 @@ interface DeputyWorkspaceProps {
   onRetry: () => void;
 }
 
-export function DeputyWorkspace({ schoolType, today, loading, refreshing, error, onRetry }: DeputyWorkspaceProps) {
+export function DeputyWorkspace({ schoolType, parentPortalEnabled, today, loading, refreshing, error, onRetry }: DeputyWorkspaceProps) {
   const period = today?.has_active_period ? today.period : null;
   const summary = period ? today?.summary : null;
   const overdue = actionableOverdue(summary);
@@ -32,7 +33,7 @@ export function DeputyWorkspace({ schoolType, today, loading, refreshing, error,
   const title = overdue > 0 ? "التحضير يحتاج تدخلاً الآن" : period ? "متابعة الحصة الحالية" : "تحضير اليوم";
   const shortcuts = [
     { to: "/referrals", label: "فتح الإحالات", icon: Send },
-    { to: "/parent-management?tab=requests", label: "طلبات أولياء الأمور", icon: HeartHandshake },
+    ...(parentPortalEnabled ? [{ to: "/parent-management?tab=requests", label: "طلبات أولياء الأمور", icon: HeartHandshake }] : []),
     { to: "/excuses", label: "مراجعة الأعذار", icon: FileCheck2 },
     { to: "/student-leaves", label: schoolType === "GIRLS" ? "استئذان طالبة" : "استئذان طالب", icon: DoorOpen },
     { to: "/deputy/tasks", label: "دليل المهام", icon: ClipboardList },

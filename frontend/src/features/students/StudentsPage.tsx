@@ -23,14 +23,7 @@ import { ManualStudentForm } from "@/features/students/ManualStudentForm";
 import { StudentEditForm } from "@/features/students/StudentEditForm";
 import { StudentMergeDialog } from "@/features/students/StudentMergeDialog";
 import { roleLabel, studentCountLabel, studentLabel, studentPluralLabel } from "@/utils/roles";
-
-const STATUS_LABELS: Record<string, string> = {
-  ACTIVE: "منتظم",
-  INACTIVE: "غير نشط",
-  TRANSFERRED: "منقول",
-  GRADUATED: "متخرج",
-  ARCHIVED: "مؤرشف",
-};
+import { studentLifecycleLabel } from "@/features/students/labels";
 
 const READ_ROLES = ["SCHOOL_MANAGER", "VICE_PRINCIPAL", "COUNSELOR"];
 
@@ -217,7 +210,7 @@ export function StudentsPage() {
         </div>
         <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor="search-nid" className="text-sm font-medium text-slate-700">
-            بحث برقم الطالب (مطابقة تامة)
+            بحث برقم {student} (مطابقة تامة)
           </label>
           <input
             id="search-nid"
@@ -284,7 +277,7 @@ export function StudentsPage() {
         <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="md:overflow-x-auto md:overscroll-x-contain" role="region" aria-label={`جدول ${studentsLabel}`} tabIndex={0}>
             <table className="block w-full text-sm md:table md:min-w-150">
-              <caption className="sr-only">سجل {studentsLabel}: الاسم ورقم الطالب والصف والفصل والحالة والإجراءات</caption>
+              <caption className="sr-only">سجل {studentsLabel}: الاسم ورقم {student} والصف والفصل والحالة والإجراءات</caption>
               <thead className="hidden md:table-header-group">
                 <tr className="border-b border-slate-200 text-slate-500">
                   {canImport && (
@@ -308,7 +301,7 @@ export function StudentsPage() {
                     </th>
                   )}
                   <th className="p-3 text-start">الاسم</th>
-                  <th className="p-3 text-start">رقم الطالب</th>
+                  <th className="p-3 text-start">رقم {student}</th>
                   <th className="p-3 text-start">الصف</th>
                   <th className="p-3 text-start">الفصل</th>
                   <th className="p-3 text-start">الحالة</th>
@@ -342,12 +335,12 @@ export function StudentsPage() {
                       </Link>
                     </td>
                     <td className="p-0 md:table-cell md:p-3" dir="ltr">
-                      <span className="mb-1 block text-xs font-bold text-slate-500 md:hidden" dir="rtl">رقم الطالب</span>
+                      <span className="mb-1 block text-xs font-bold text-slate-500 md:hidden" dir="rtl">رقم {studentLabel(schoolType, true)}</span>
                       {student.national_id_masked}
                     </td>
                     <td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الصف</span>{student.grade?.name ?? "—"}</td>
                     <td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الفصل</span>{student.section?.name ?? "—"}{student.section?.department ? ` / ${student.section.department}` : ""}</td>
-                    <td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الحالة</span>{STATUS_LABELS[student.status] ?? student.status}</td>
+                    <td className="p-0 md:table-cell md:p-3"><span className="mb-1 block text-xs font-bold text-slate-500 md:hidden">الحالة</span>{student.status === "ACTIVE" ? (schoolType === "GIRLS" ? "منتظمة" : "منتظم") : studentLifecycleLabel(student.status, schoolType)}</td>
                     {canImport && (
                       <td className="col-span-2 p-0 md:table-cell md:p-3">
                         <Button className="w-full md:w-auto" variant="secondary" onClick={() => setEditingStudent(student)}>
@@ -418,7 +411,7 @@ export function StudentsPage() {
       )}
 
       {manualOpen && (
-        <Modal title={`إضافة ${studentLabel(schoolType)} يدويًا`} description={`أدخل بيانات ${student} وحدد فصله في العام الدراسي الحالي.`} onClose={() => setManualOpen(false)}>
+        <Modal title={`إضافة ${studentLabel(schoolType)} يدويًا`} description={`أدخل بيانات ${student} وحدد الفصل في العام الدراسي الحالي.`} onClose={() => setManualOpen(false)}>
           <ManualStudentForm
             sections={sections.data ?? []}
             onCancel={() => setManualOpen(false)}
@@ -433,7 +426,7 @@ export function StudentsPage() {
       )}
 
       {editingStudent && (
-        <Modal title={`تعديل بيانات ${editingStudent.full_name}`} description="صحح البيانات أو رقم الطالب مع حفظ سجل التغيير." onClose={() => setEditingStudent(null)}>
+        <Modal title={`تعديل بيانات ${editingStudent.full_name}`} description={`صحح البيانات أو رقم ${student} مع حفظ سجل التغيير.`} onClose={() => setEditingStudent(null)}>
           <StudentEditForm
             student={editingStudent}
             sections={sections.data ?? []}
@@ -449,12 +442,12 @@ export function StudentsPage() {
       {mergeRows && (
         <StudentMergeDialog
           rows={mergeRows}
-          studentLabel={student}
+          schoolType={schoolType}
           onClose={() => setMergeRows(null)}
           onMerged={(targetId, count) => {
             setMergeRows(null);
             setSelected(new Set());
-            setNotice(`تم دمج ${count} من السجلات في سجل الطالب المعتمد رقم ${targetId} مع حفظ التاريخ المرتبط بها.`);
+            setNotice(`تم دمج ${count} من السجلات في سجل ${student} المعتمد رقم ${targetId} مع حفظ التاريخ المرتبط بها.`);
             void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId) });
           }}
         />

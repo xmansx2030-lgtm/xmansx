@@ -26,6 +26,7 @@ export function LoginPage() {
   const queryClient = useQueryClient();
   const me = useMe();
   const returnTo = safeReturnTo(searchParams.get("returnTo"));
+  const parentIdle = returnTo === "/parent" && searchParams.get("reason") === "parent-idle";
 
   const [mobile, setMobile] = useState("");
   const [password, setPassword] = useState("");
@@ -35,14 +36,19 @@ export function LoginPage() {
     mutationFn: (canonicalMobile: string) => login(canonicalMobile, password),
     onSuccess: async (data: Me) => {
       queryClient.clear();
-      await purgeSensitiveBrowserCaches();
+      await purgeSensitiveBrowserCaches({
+        preserveAttendanceDrafts: parentIdle && me.data?.id === data.id,
+      });
       queryClient.setQueryData(ME_QUERY_KEY, data);
-      navigate(authenticatedDestination(data, returnTo), { replace: true });
+      const destination = parentIdle && data.has_parent_portal && !data.must_change_password
+        ? "/parent"
+        : authenticatedDestination(data, returnTo);
+      navigate(destination, { replace: true });
     },
   });
 
   // مسجل دخول بالفعل؟ لا معنى لصفحة الدخول
-  if (me.isSuccess) {
+  if (me.isSuccess && !parentIdle) {
     return <Navigate to={authenticatedDestination(me.data, returnTo)} replace />;
   }
 
@@ -90,6 +96,11 @@ export function LoginPage() {
             <p className="mt-2 text-sm leading-6 text-slate-600">أدخل بيانات حسابك للوصول إلى لوحة مدرستك.</p>
           </div>
 
+          {parentIdle && (
+            <Alert title="انتهت جلسة ولي الأمر بسبب الخمول" className="mb-4">
+              سجّل الدخول مجددًا للعودة إلى بوابة ولي الأمر.
+            </Alert>
+          )}
           <TextField
             label="رقم الجوال"
             name="mobile"

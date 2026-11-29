@@ -102,13 +102,16 @@ class GuardianPermissionsSerializer(GuardianAccessSerializer):
         return attrs
 
 
+REGISTRATION_DELIVERY_CHANNELS = ("EMAIL", "SMS", "MANUAL", "WHATSAPP")
+
+
 class RegistrationDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["APPROVE", "REJECT", "NEEDS_INFO"])
     student_id = serializers.IntegerField(min_value=1, required=False)
     verification_note = serializers.CharField(max_length=600, required=False, allow_blank=True)
     decision_reason = serializers.CharField(max_length=300, required=False, allow_blank=True)
     contact_bound = serializers.BooleanField(default=True)
-    delivery = serializers.ChoiceField(choices=["EMAIL", "SMS", "MANUAL"], default="EMAIL")
+    delivery = serializers.ChoiceField(choices=REGISTRATION_DELIVERY_CHANNELS, default="EMAIL")
     access_policy = GuardianAccessSerializer(required=False)
 
 
@@ -152,6 +155,13 @@ class RegistrationReceiptSerializer(ResponseSerializer):
 
 class ReceiptStatusSerializer(ResponseSerializer):
     status = serializers.CharField()
+    activation_delivery = serializers.ChoiceField(
+        choices=[
+            "PENDING", "SENT", "MANUAL", "WHATSAPP", "FAILED", "UNKNOWN", "EXPIRED", "UNAVAILABLE",
+        ],
+        required=False,
+    )
+    mobile_last4 = serializers.CharField(required=False, max_length=4)
 
 
 class ActivationMetadataSerializer(serializers.Serializer):
@@ -168,6 +178,7 @@ class ParentAccountSerializer(serializers.Serializer):
     mobile = serializers.CharField()
     name = serializers.CharField()
     has_parent_portal = serializers.BooleanField()
+    school_parent_portal_enabled = serializers.BooleanField()
     must_change_password = serializers.BooleanField()
     memberships = serializers.ListField(child=serializers.DictField())
     invitations = serializers.ListField(child=serializers.DictField())
@@ -179,6 +190,10 @@ class ParentAccountSerializer(serializers.Serializer):
     platform_role = serializers.CharField(allow_null=True)
     platform_role_label = serializers.CharField()
     platform_capabilities = serializers.ListField(child=serializers.CharField())
+
+
+class ParentSessionSerializer(serializers.Serializer):
+    remaining_ms = serializers.IntegerField()
 
 
 class FamilySchoolSerializer(serializers.Serializer):
@@ -285,6 +300,8 @@ class ParentHistorySerializer(serializers.Serializer):
 class RegistrationRowSerializer(serializers.Serializer):
     email_masked = serializers.CharField()
     needs_reapproval = serializers.BooleanField(required=False)
+    awaiting_custody_review = serializers.BooleanField(required=False)
+    activation_delivery = serializers.CharField(required=False)
     id = serializers.IntegerField()
     name = serializers.CharField()
     mobile_masked = serializers.CharField()
@@ -306,6 +323,7 @@ class RegistrationPageSerializer(serializers.Serializer):
 
 class RegistrationReviewRowSerializer(RegistrationRowSerializer):
     mobile = serializers.CharField()
+    whatsapp_available = serializers.BooleanField(required=False)
 
 
 class StudentMatchSerializer(serializers.Serializer):
@@ -315,6 +333,7 @@ class StudentMatchSerializer(serializers.Serializer):
     guardian_name = serializers.CharField(required=False)
     guardian_mobile = serializers.CharField(required=False)
     contact_revision = serializers.IntegerField(required=False)
+    contact_matches = serializers.BooleanField(required=False)
 
 
 class ActivationRecordSerializer(serializers.Serializer):
@@ -338,6 +357,7 @@ class RegistrationReviewSerializer(serializers.Serializer):
 class ActivationDeliverySerializer(serializers.Serializer):
     request = RegistrationRowSerializer(required=False)
     activation_url = serializers.URLField(required=False)
+    activation_recipient_mobile = serializers.CharField(required=False)
     delivery_status = serializers.CharField(required=False)
     custody_review_id = serializers.IntegerField(required=False)
 

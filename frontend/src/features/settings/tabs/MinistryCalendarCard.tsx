@@ -50,6 +50,12 @@ export function MinistryCalendarCard({ data }: { data: MinistryCalendarStatus })
         </p>
       )}
       {data.automatic_enabled === false && <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">المزامنة والتفعيل التلقائي موقوفان حاليًا من إدارة المنصة.</p>}
+      {!!data.upcoming_conflicts?.length && (
+        <p role="alert" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          تحتاج مواعيد الأعوام القادمة إلى مراجعة إدارة المنصة{" "}
+          {data.upcoming_conflicts.map(({ name }) => name).join("، ")}.
+        </p>
+      )}
       {calendar && (
         <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {Object.entries(LABELS).map(([key, label]) => {

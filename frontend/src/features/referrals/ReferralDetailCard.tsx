@@ -23,7 +23,7 @@ import {
 } from "@/features/referrals/api";
 import { ReferralStatusBadge } from "@/features/referrals/ReferralsPage";
 import { useActiveSchoolId, useActiveSchoolType } from "@/features/settings/hooks";
-import { roleLabel } from "@/utils/roles";
+import { roleLabel, studentLabel } from "@/utils/roles";
 
 const METRIC_LABELS: Array<[keyof ReferralMetrics, string]> = [
   ["full_absence_days", "أيام غياب كامل"],
@@ -414,7 +414,7 @@ export function ReferralDetailCard({
                 </select>
                 {referral.recommended_counselor_name && (
                   <span className="text-xs font-bold text-teal-700">
-                    المقترح حسب فصل الطالب: {referral.recommended_counselor_name}
+                    المقترح حسب فصل {studentLabel(schoolType, true)}: {referral.recommended_counselor_name}
                   </span>
                 )}
               </label>

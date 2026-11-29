@@ -1,8 +1,12 @@
+from datetime import timedelta
+
 import pytest
+from django.utils import timezone
 
 from accounts.models import User
 from memberships.models import MembershipStatus, SchoolMembership, SchoolMembershipRole
 from schools.models import School, SchoolStatus
+from subscriptions.models import EntitlementKey, PlanEntitlement, SaaSPlan, SchoolSubscription
 
 PASSWORD = "Str0ng-Pass-2026"
 
@@ -38,15 +42,32 @@ def make_user(db):
 
 
 @pytest.fixture
-def make_school(db):
+def enable_parent_portal(db):
+    def _enable(school):
+        plan = SaaSPlan.objects.create(code=f"family-{school.pk}", name_ar="باقة بوابة ولي الأمر")
+        PlanEntitlement.objects.create(plan=plan, key=EntitlementKey.PARENT_PORTAL, is_enabled=True)
+        now = timezone.now()
+        return SchoolSubscription.objects.create(
+            school=school, plan=plan, status="ACTIVE",
+            starts_at=now - timedelta(days=1), ends_at=now + timedelta(days=365),
+        )
+
+    return _enable
+
+
+@pytest.fixture
+def make_school(db, enable_parent_portal):
     counter = iter(range(1, 100))
 
-    def _make(name: str = "", status: str = SchoolStatus.ACTIVE) -> School:
+    def _make(name: str = "", status: str = SchoolStatus.ACTIVE, *, parent_portal=False) -> School:
         n = next(counter)
-        return School.objects.create(
+        school = School.objects.create(
             name=name or f"مدرسة {n}", slug=f"school-{n}", status=status,
             feature_access={},  # Legacy-school fixtures retain their original contract.
         )
+        if parent_portal:
+            enable_parent_portal(school)
+        return school
 
     return _make
 

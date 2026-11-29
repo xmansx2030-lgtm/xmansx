@@ -1,4 +1,4 @@
-"""Read the public HTML data used by the Ministry's academic-calendar page.
+"""Read the milestones published on the Ministry's academic-calendar page.
 
 The Ministry has not documented these pages as an integration API. Reject
 redirects, malformed dates and conflicting events; retain each original title.
@@ -13,12 +13,11 @@ from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-SOURCE_PAGE = "https://www.moe.gov.sa/ar/education/generaleducation/Pages/academicCalendar.aspx"
-SOURCE_ROOT = "https://www.moe.gov.sa/ar/education/generaleducation/DataSources/"
+SOURCE_PAGE = "https://www.moe.gov.sa/ar/education/academic-calendar"
 SEMESTER_POLICY_SOURCE = "https://sites.moe.gov.sa/Riyadh/news/news-165/"
 # User-specified operational rule. This is not a date published by the Ministry.
 DERIVATION_RULE = "MIDYEAR_PLUS_9_DAYS_V1"
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 REQUIRED_DATES = (
     "year_start",
@@ -28,6 +27,16 @@ REQUIRED_DATES = (
     "semester_2_start",
     "semester_2_end",
 )
+# The Ministry page currently gives only the start of these vacations. The
+# national school calendar's published end dates apply only to these exact events.
+HOLIDAY_END_SOURCE = "https://www.alhayah.edu.sa/academic-calendar"
+PUBLISHED_HOLIDAY_ENDS = {
+    ("2026-09-23", "اجازة اليوم الوطني"): "2026-09-26",
+    ("2026-11-20", "اجازة الخريف"): "2026-11-28",
+    ("2027-02-19", "اجازة يوم التاسيس"): "2027-02-22",
+    ("2027-02-26", "اجازة عيد الفطر"): "2027-03-13",
+    ("2027-05-07", "اجازة عيد الاضحي"): "2027-05-22",
+}
 
 
 class MinistrySourceError(Exception):
@@ -45,18 +54,55 @@ class _Rows(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.rows = []
+        self.row = None
+        self.capture = None
+        self.parts = {}
 
     def handle_starttag(self, tag, attrs):
-        if tag == "site":
-            row = dict(attrs)
-            if len(row) != len(attrs):
+        attrs = dict(attrs)
+        if tag == "li" and "data-calendar-milestone" in attrs:
+            if self.row is not None:
                 raise MinistrySourceError("MINISTRY_INVALID_DOCUMENT")
-            self.rows.append(row)
+            self.row = attrs
+            self.parts = {"title": [], "eventdate": []}
+        elif self.row is not None:
+            if tag == "span" and "data-calendar-title" in attrs:
+                self.capture = (tag, "title")
+            elif tag == "time" and "data-calendar-hijri" in attrs:
+                self.capture = (tag, "eventdate")
+                if attrs.get("datetime") != self.row.get("data-date"):
+                    raise MinistrySourceError("MINISTRY_INVALID_EVENT")
+
+    def handle_data(self, data):
+        if self.capture is not None:
+            self.parts[self.capture[1]].append(data)
+
+    def handle_endtag(self, tag):
+        if self.capture is not None and self.capture[0] == tag:
+            self.capture = None
+        if tag != "li" or self.row is None:
+            return
+        raw_date = self.row.get("data-date") or ""
+        title = " ".join("".join(self.parts["title"]).split())
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date) or not title:
+            raise MinistrySourceError("MINISTRY_INVALID_EVENT")
+        try:
+            published = date.fromisoformat(raw_date)
+        except ValueError as exc:
+            raise MinistrySourceError("MINISTRY_INVALID_EVENT") from exc
+        key = hashlib.sha256(f"{raw_date}\0{_normal(title)}".encode()).hexdigest()
+        self.rows.append({
+            "id": str(int(key, 16)),
+            "title": title,
+            "dategregorian": published.strftime("%d/%m/%Y"),
+            "eventdate": " ".join("".join(self.parts["eventdate"]).split()),
+        })
+        self.row = None
+        self.capture = None
 
 
 def read_document(url):
-    # Only fixed paths constructed below. Never accept a URL from a school/user.
-    if not url.startswith(SOURCE_ROOT):
+    if url != SOURCE_PAGE:
         raise MinistrySourceError("MINISTRY_URL_REJECTED")
     try:
         request = Request(  # noqa: S310 - fixed HTTPS Ministry prefix checked above
@@ -68,6 +114,10 @@ def read_document(url):
             body = response.read(MAX_DOCUMENT_BYTES + 1)
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
         raise MinistrySourceError("MINISTRY_UNAVAILABLE") from exc
+    return parse_calendar_page(body)
+
+
+def parse_calendar_page(body):
     if len(body) > MAX_DOCUMENT_BYTES:
         raise MinistrySourceError("MINISTRY_DOCUMENT_TOO_LARGE")
     try:
@@ -76,14 +126,14 @@ def read_document(url):
         parser.close()
     except (UnicodeError, ValueError) as exc:
         raise MinistrySourceError("MINISTRY_INVALID_DOCUMENT") from exc
-    if not parser.rows:
+    if not parser.rows or parser.row is not None:
         raise MinistrySourceError("MINISTRY_EMPTY_DOCUMENT")
-    return {"url": url, "sha256": hashlib.sha256(body).hexdigest(), "rows": parser.rows}
+    return {"url": SOURCE_PAGE, "sha256": hashlib.sha256(body).hexdigest(), "rows": parser.rows}
 
 
 def _normal(text):
     text = unicodedata.normalize("NFKC", text).replace("ـ", "")
-    text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
+    text = re.sub(r"[\u064b-\u065f\u0670\u200b-\u200f\u202a-\u202e\u2066-\u2069]", "", text)
     return " ".join(text.translate(str.maketrans("أإآى", "اااي")).split())
 
 
@@ -109,9 +159,68 @@ def _kind(title):
     return None
 
 
+def holiday_periods(events, dates):
+    """Use published days and explicit returns, plus the established term boundaries."""
+    holidays = []
+    ordered = sorted(events, key=lambda event: event["date"])
+    for index, event in enumerate(ordered):
+        title = _normal(event["title"]).removeprefix("بداية ")
+        if not title.startswith("اجازة ") or _kind(event["title"]) in (
+            "year_end", "midyear_break_start",
+        ):
+            continue
+        start, end = event["date"], None
+        if dates.get("year_end") and start > dates["year_end"]:
+            continue
+        for following in ordered[index + 1:]:
+            next_title = _normal(following["title"])
+            if next_title.removeprefix("بداية ") == title:
+                break
+            if next_title == f"نهاية {title}":
+                end = following["date"]
+                break
+            if next_title in (
+                f"بداية الدراسة بعد {title}", f"عودة الدراسة بعد {title}",
+                f"استئناف الدراسة بعد {title}",
+            ) and following["date"] > start:
+                end = (date.fromisoformat(following["date"]) - timedelta(days=1)).isoformat()
+                break
+        end_source = event["url"]
+        if end is None:
+            end = PUBLISHED_HOLIDAY_ENDS.get((start, title))
+            if end is not None:
+                end_source = HOLIDAY_END_SOURCE
+        end = end or start
+        if dates.get("year_end"):
+            end = min(end, dates["year_end"])
+        holidays.append({
+            "title": event["title"],
+            "start": start,
+            "end": end,
+            "url": event["url"],
+            "end_url": end_source,
+        })
+
+    term_end = dates.get("semester_1_end")
+    next_term = dates.get("semester_2_start")
+    if term_end and next_term:
+        start = date.fromisoformat(term_end) + timedelta(days=1)
+        end = date.fromisoformat(next_term) - timedelta(days=1)
+        if start <= end:
+            holidays.append({
+                "title": "إجازة بين الفصلين",
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "url": SOURCE_PAGE,
+            })
+    return sorted(holidays, key=lambda holiday: (holiday["start"], holiday["end"]))
+
+
 def normalize_documents(documents):
     events = {}
-    for document in documents[1:]:
+    for document in documents:
+        if document["url"].endswith("/Years.aspx"):
+            continue  # The archived source included a metadata-only Hijri year index.
         for row in document["rows"]:
             try:
                 event_id, title, raw_date = row["id"], row["title"], row["dategregorian"]
@@ -203,6 +312,7 @@ def normalize_documents(documents):
                 "missing": missing,
                 "problems": sorted(set(problems)),
                 "events": selected,
+                "holidays": holiday_periods(selected, dates),
                 "status": "INVALID" if problems else "INCOMPLETE" if missing else "READY",
             }
         )
@@ -212,21 +322,14 @@ def normalize_documents(documents):
 
 
 def fetch_ministry_calendar():
-    years_document = read_document(SOURCE_ROOT + "Years.aspx")
-    years = []
-    for row in years_document["rows"]:
-        title = row.get("title", "")
-        if not re.fullmatch(r"[0-9]{4}", title) or not 1400 <= int(title) <= 1600:
-            raise MinistrySourceError("MINISTRY_INVALID_YEAR_INDEX")
-        years.append(int(title))
-    # Read adjacent Hijri lists: a Gregorian school year spans two such lists.
-    documents = [years_document] + [
-        read_document(SOURCE_ROOT + f"AcademicCalendar.aspx?Year={year}")
-        for year in sorted(set(years))[-4:]
+    documents = [read_document(SOURCE_PAGE)]
+    calendars = [
+        row for row in normalize_documents(documents)
+        if row["dates"]["year_start"] >= "2025-01-01"
     ]
-    calendars = normalize_documents(documents)
-    # ASP.NET emits changing page state even when the public events are identical.
-    # Retain the raw hashes as evidence, but deduplicate by the source rows and rules.
+    if not calendars:
+        raise MinistrySourceError("MINISTRY_NO_ACADEMIC_YEAR")
+    # Deduplicate by milestones and rules, ignoring page chrome and dynamic counters.
     semantic_documents = [
         {
             "url": document["url"],

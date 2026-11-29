@@ -562,15 +562,6 @@ export const createPurge = (confirmationToken: string, reason = "") =>
 export const getPurgeJob = (jobId: number, signal?: AbortSignal) =>
   apiRequest<PurgeJob>(`/student-purges/${jobId}/`, { signal });
 
-export const LIFECYCLE_STATUS_LABELS: Record<string, string> = {
-  ACTIVE: "نشط",
-  GRADUATED: "متخرج",
-  TRANSFERRED: "منتقل",
-  WITHDRAWN: "منسحب",
-  INACTIVE: "غير نشط",
-  ARCHIVED: "مؤرشف",
-};
-
 export const CATEGORY_LABELS: Record<string, string> = {
   "": "الكل",
   NEW: "جدد",

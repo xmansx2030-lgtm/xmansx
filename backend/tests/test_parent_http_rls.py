@@ -31,7 +31,7 @@ def test_parent_http_nobypass_role_denies_foreign_children_and_existing_private_
     make_membership,
 ):
     env = family_env
-    school_b = make_school("مدرسة أخرى")
+    school_b = make_school("مدرسة أخرى", parent_portal=True)
     staff_b = make_membership(make_user("0551700101"), school_b, ["VICE_PRINCIPAL"])
     teacher_b = make_membership(make_user("0551700102"), school_b, ["TEACHER"])
     other = build_env(

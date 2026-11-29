@@ -18,6 +18,8 @@ def _validate_entitlements(entitlements: dict) -> dict:
     for key, value in (entitlements or {}).items():
         if key not in EntitlementKey.values:
             raise ApiError("VALIDATION_ERROR", f"مفتاح استحقاق غير معروف: {key}")
+        if key == EntitlementKey.PARENT_PORTAL and not isinstance(value, bool):
+            raise ApiError("VALIDATION_ERROR", "قيمة بوابة ولي الأمر يجب أن تكون منطقية.")
         if key in NUMERIC_ENTITLEMENTS:
             if value is not None and (not isinstance(value, int) or value < 0):
                 raise ApiError("VALIDATION_ERROR", f"قيمة {key} يجب أن تكون عددًا غير سالب.")
@@ -48,7 +50,7 @@ def create_plan(*, actor, code: str, name_ar: str, entitlements=None, request=No
 
 @transaction.atomic
 def update_plan(*, plan: SaaSPlan, actor, entitlements=None, request=None, **fields):
-    """تعديل الباقة لا يمس عقود المدارس القائمة — لقطاتها محفوظة (بند 106)."""
+    """تبقى لقطات العقود محفوظة. بوابة ولي الأمر تُقرأ من الباقة مباشرة."""
     changed = {}
     for field, value in fields.items():
         if value is not None and getattr(plan, field) != value:

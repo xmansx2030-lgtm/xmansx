@@ -1,7 +1,7 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, HeartHandshake, RefreshCw, Search } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "@/api/client";
 import { adaptivePollingInterval } from "@/app/polling";
 import { CounselorFamilyCases } from "@/features/parent/CounselorFamilyCases";
@@ -20,6 +20,8 @@ import { TextField } from "@/components/TextField";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import { toCanonicalMobile, toLatinDigits } from "@/features/auth/mobile";
 import { REASON_LABELS } from "@/features/excuses/api";
+import { useActiveSchoolType } from "@/features/settings/hooks";
+import { studentLabel } from "@/utils/roles";
 import {
   blockRecipient,
   decideCustodyReview,
@@ -46,6 +48,10 @@ import {
   type CustodyReview,
   type GuardianAccess,
   type FamilyRequest,
+  type ActivationDeliveryChannel,
+  type Registration,
+  type RegistrationActivationStage,
+  type RegistrationDetail,
   type RelationStatus,
   type StaffRelation,
   type StaffRequestStage,
@@ -103,6 +109,9 @@ export function ParentManagementPage() {
   const tab = administrator
     ? (available.find((item) => item === selected) ?? defaultTab)
     : "publications";
+  if (!me.data?.school_parent_portal_enabled) {
+    return <Alert title="بوابة ولي الأمر غير مفعّلة في باقة المدرسة" />;
+  }
   return (
     <div className="ds-page">
       <PageHeader
@@ -131,7 +140,7 @@ export function ParentManagementPage() {
           </Button>
         ))}
       </nav>
-      {tab === "registrations" && <Registrations />}
+      {tab === "registrations" && <Registrations key={me.data?.active_school?.id} />}
       {tab === "families" && <FamilyInvitationsTab />}
       {tab === "relations" && <Relations canManagePermissions={me.data?.roles.includes("SCHOOL_MANAGER") === true} />}
       {tab === "custody" && <CustodyReviews />}
@@ -162,16 +171,6 @@ const custodyKinds: Record<CustodyReview["kind"], string> = {
   PERMISSIONS: "تعديل صلاحيات ولي الأمر",
   RELATION: "إعادة اعتماد العلاقة",
 };
-const custodyPermissions = {
-  is_custodian: "صفة الحاضن",
-  can_view: "الاطلاع على بيانات الطالب",
-  can_submit: "تقديم الطلبات",
-  receive_notifications: "تنبيهات البوابة",
-  receive_absence_sms: "رسائل الغياب النصية",
-  pickup_allowed: "استلام الطالب",
-  formal_restriction: "تطبيق القيد الرسمي فورًا",
-} as const;
-
 function CustodyReviews() {
   const key = useStaffKey("custody-reviews");
   const [page, setPage] = useState(1);
@@ -204,16 +203,28 @@ function CustodyReviews() {
 
 function CustodyReviewDialog({ review, onClose }: { review: CustodyReview; onClose: () => void }) {
   const me = useMe();
+  const student = studentLabel(me.data?.active_school?.school_type, true);
+  const custodyPermissions = {
+    is_custodian: "صفة الحاضن",
+    can_view: `الاطلاع على بيانات ${student}`,
+    can_submit: "تقديم الطلبات",
+    receive_notifications: "تنبيهات البوابة",
+    receive_absence_sms: "رسائل الغياب النصية",
+    pickup_allowed: `استلام ${student}`,
+    formal_restriction: "تطبيق القيد الرسمي فورًا",
+  } as const;
   const schoolId = me.data?.active_school?.id ?? 0;
   const independent = !!me.data && review.proposed_by_id !== me.data.id;
   const [note, setNote] = useState("");
   const queryClient = useQueryClient();
   const action = useMutation({
+    gcTime: 0,
     mutationFn: (approve: boolean) => decideCustodyReview(review.id, approve, note.trim()),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "parents") }),
   });
   return (
-    <Modal title={`مراجعة حضانة ${review.student_name}`} description={review.guardian_name} onClose={onClose}>
+    <Modal title={`مراجعة حضانة ${review.student_name}`} description={review.guardian_name}
+      onClose={() => { if (!action.isPending) onClose(); }}>
       <div className="space-y-3">
         <p className="text-sm">{custodyKinds[review.kind]} · اقترحها {review.proposed_by || "موظف المدرسة"}</p>
         {review.verification_note && <p className="whitespace-pre-wrap text-sm">{review.verification_note}</p>}
@@ -233,13 +244,9 @@ function CustodyReviewDialog({ review, onClose }: { review: CustodyReview; onClo
           <>
             <Alert tone="success" title={custodyStatuses[action.data.status]} live />
             <ActivationDeliveryResult status={action.data.delivery_status} />
-            {action.data.activation_url && <Alert tone="warning" title="رابط تفعيل شخصي يظهر مرة واحدة">
-              <TextField label="رابط التفعيل" value={action.data.activation_url} readOnly dir="ltr" />
-              <p className="mt-2">سلّم الرابط لصاحب الصفة الذي جرى التحقق منه.</p>
-              <Button className="mt-2" variant="secondary" onClick={() => void navigator.clipboard?.writeText(action.data.activation_url ?? "")}>
-                نسخ رابط التفعيل
-              </Button>
-            </Alert>}
+            {action.data.activation_url && (
+              <ActivationLink url={action.data.activation_url} whatsappMobile={action.data.activation_recipient_mobile} />
+            )}
           </>
         ) : review.status === "PENDING" && (
           <>
@@ -261,6 +268,7 @@ function CustodyReviewDialog({ review, onClose }: { review: CustodyReview; onClo
 }
 
 function Acknowledgements() {
+  const student = studentLabel(useActiveSchoolType(), true);
   const key = useStaffKey("acknowledgements");
   const [page, setPage] = useState(1);
   const records = useQuery({
@@ -283,7 +291,7 @@ function Acknowledgements() {
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th scope="col" className="p-3">
-                    الطالب
+                    {student}
                   </th>
                   <th scope="col" className="p-3">
                     ولي الأمر
@@ -329,80 +337,119 @@ function Acknowledgements() {
     </section>
   );
 }
-function ActivationReissue() {
-  const [id, setId] = useState("");
-  const [proof, setProof] = useState("");
-  const [delivery, setDelivery] = useState<"EMAIL" | "SMS" | "MANUAL">("EMAIL");
-  const action = useMutation({
-    mutationFn: () => reissueActivation(Number(id), delivery, proof.trim()),
-  });
+const registrationQueues = {
+  REVIEW: "تحتاج قرار المدرسة",
+  NEEDS_INFO: "بانتظار ولي الأمر",
+  APPROVED: "طلبات معتمدة",
+  CUSTODY: "بانتظار الاعتماد الثاني",
+  ACTIVATED: "تم التفعيل",
+  "": "جميع الطلبات",
+};
+
+const applicantRelationships: Record<string, string> = {
+  FATHER: "الأب",
+  MOTHER: "الأم",
+  GUARDIAN: "ولي شرعي",
+  OTHER: "صلة أخرى",
+};
+
+const deliveryGuidance: Record<RegistrationActivationStage, { label: string; next: string }> = {
+  PENDING: { label: "جارٍ إرسال التفعيل", next: "حدّث حالة الطلب للتحقق من نتيجة الإرسال." },
+  SENT: { label: "أُرسلت رسالة التفعيل", next: "يفتح ولي الأمر الرابط من الرسالة. تابع اكتمال التفعيل من هذا الطلب." },
+  MANUAL: { label: "جاهز للتسليم الموثّق", next: "سلّم رابط التفعيل شخصيًا بعد التحقق. إذا أغلقت الرابط، يمكنك إصدار رابط جديد من الطلب." },
+  WHATSAPP: { label: "مجهّز للتسليم عبر واتساب", next: "أرسل الرسالة من محادثة واتساب الخاصة. إذا أغلقت الرابط، يمكنك إصدار رابط جديد من الطلب." },
+  FAILED: { label: "تعذّر إرسال التفعيل", next: "راجع رقم الجوال، ثم اختر إعادة التسليم من الطلب." },
+  UNKNOWN: { label: "الإرسال غير مؤكد", next: "تحقق مع ولي الأمر من وصول الرسالة قبل إصدار رابط جديد." },
+  EXPIRED: { label: "انتهت صلاحية الرابط", next: "أصدر رابطًا جديدًا بعد التحقق من صاحب الطلب." },
+  UNAVAILABLE: { label: "رابط التفعيل غير متاح", next: "راجع الطلب قبل إصدار رابط جديد." },
+};
+
+function registrationStage(item: Registration, student: string) {
+  if (item.awaiting_custody_review) {
+    return { label: "بانتظار الاعتماد الثاني", next: "يتابع موظف آخر الحالة من تبويب مراجعة الحضانة.", tone: "violet" } as const;
+  }
+  if (item.needs_reapproval) {
+    return { label: "يلزم إعادة الاعتماد", next: `راجع بيانات ${student} والتغييرات قبل اعتماد الطلب مجددًا.`, tone: "warning" } as const;
+  }
+  switch (item.status) {
+    case "PENDING":
+      return { label: "يحتاج قرار المدرسة", next: `تحقق من بيانات ${student} وصفة مقدم الطلب ثم اختر قرار المدرسة.`, tone: "warning" } as const;
+    case "NEEDS_INFO":
+      return { label: "بانتظار استكمال ولي الأمر", next: "يرسل ولي الأمر المعلومات من رابط متابعة طلبه.", tone: "info" } as const;
+    case "APPROVED": {
+      const delivery = item.activation_delivery;
+      const status = delivery ? deliveryGuidance[delivery] : { label: "بانتظار التفعيل", next: "راجع طريقة تسليم رابط التفعيل من الطلب." };
+      return { ...status, tone: (delivery === "SENT" || delivery === "MANUAL" || delivery === "WHATSAPP" || delivery === "PENDING") ? "info" : "warning" } as const;
+    }
+    case "ACTIVATED":
+      return { label: "تم تفعيل الحساب", next: `اكتمل ربط ${student} بحساب ولي الأمر.`, tone: "success" } as const;
+    default:
+      return { label: REQUEST_LABELS[item.status] ?? item.status, next: item.decision_reason ?? "", tone: "neutral" } as const;
+  }
+}
+
+function ActivationLink({ url, whatsappMobile }: { url: string; whatsappMobile?: string }) {
+  const student = studentLabel(useActiveSchoolType(), true);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  const phone = whatsappMobile ? toCanonicalMobile(whatsappMobile) : null;
+  const message = `السلام عليكم. وافقت المدرسة على طلب ربط ${student} بحسابك في منصة المواظبة. افتح هذا الرابط الشخصي لإكمال التفعيل:\n${url}`;
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setCopyError(false);
+    } catch {
+      setCopyError(true);
+    }
+  }
   return (
-    <details className={surface}>
-      <summary className="min-h-11 cursor-pointer font-bold">
-        إعادة تسليم التفعيل لطلب معتمد
-      </summary>
-      <form
-        className="mt-4 space-y-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (Number(id) > 0 && proof.trim()) action.mutate();
-        }}
-      >
-        <TextField
-          label="رقم طلب التسجيل المعتمد"
-          type="number"
-          min="1"
-          required
-          value={id}
-          onChange={(event) => {
-            setId(event.target.value);
-            action.reset();
-          }}
-        />
-        <SelectField
-          label="طريقة إعادة تسليم التفعيل"
-          value={delivery}
-          onChange={(event) =>
-            setDelivery(event.target.value as "EMAIL" | "SMS" | "MANUAL")
-          }
-                >
-                  <option value="EMAIL">البريد الإلكتروني — التفعيل وتوثيق البريد</option>
-                  <option value="SMS">SMS عبر تكامل المدرسة (مسار سابق)</option>
-          <option value="MANUAL">تسليم موثق بعد التحقق الحضوري</option>
-        </SelectField>
-        <TextareaField
-          label="توثيق التحقق الحديث من صاحب الصفة"
-          required
-          value={proof}
-          onChange={(event) => setProof(event.target.value)}
-          maxLength={600}
-        />
-        {action.isError && <ErrorState error={action.error} />}
-        {action.isSuccess && (
-          <>
-            <Alert tone="success" title="تم إصدار تفعيل جديد" />
-            <ActivationDeliveryResult status={action.data.delivery_status} />
-            {action.data.activation_url && (
-              <TextField
-                label="رابط التفعيل الجديد (يظهر مرة واحدة)"
-                dir="ltr"
-                readOnly
-                value={action.data.activation_url}
-              />
-            )}
-          </>
+    <Alert tone="warning" title="رابط التفعيل الشخصي يظهر مرة واحدة">
+      <TextField label="رابط التفعيل" value={url} readOnly dir="ltr"
+        onFocus={(event) => event.currentTarget.select()} />
+      {phone ? (
+        <p className="mt-2">الوجهة <bdi dir="ltr">{phone}</bdi>. راجع الرقم واضغط «إرسال» داخل واتساب.</p>
+      ) : (
+        <p className="mt-2">انسخ الرابط قبل الإغلاق، وسلّمه فقط لصاحب الطلب بعد التحقق من هويته وصفته.</p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {phone && (
+          <a href={`https://wa.me/${phone.slice(1)}?text=${encodeURIComponent(message)}`}
+            target="_blank" rel="noopener noreferrer"
+            className="inline-flex min-h-11 items-center rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white">
+            فتح واتساب لإرسال رابط التفعيل
+          </a>
         )}
-        <Button type="submit" loading={action.isPending}>
-          إصدار وتسليم تفعيل جديد
-        </Button>
-      </form>
-    </details>
+        <Button variant="secondary" onClick={() => void copyLink()}>نسخ رابط التفعيل</Button>
+      </div>
+      {copied && <p role="status" className="mt-2 font-bold">تم نسخ رابط التفعيل.</p>}
+      {copyError && <p role="status" className="mt-2 font-bold">حدّد الرابط في الحقل وانسخه يدويًا.</p>}
+    </Alert>
+  );
+}
+
+function ActivationChannelSelect({ label, value, onChange, allowWhatsApp }: {
+  label: string;
+  value: ActivationDeliveryChannel;
+  onChange: (value: ActivationDeliveryChannel) => void;
+  allowWhatsApp: boolean;
+}) {
+  return (
+    <SelectField label={label} value={value}
+      description={allowWhatsApp ? undefined : "يتاح واتساب عند ربط الطلب برقم التواصل المطابق للسجل المدرسي."}
+      onChange={(event) => onChange(event.target.value as ActivationDeliveryChannel)}>
+      <option value="EMAIL">البريد الإلكتروني — التفعيل وتوثيق البريد</option>
+      <option value="SMS">رسالة نصية إلى جوال الطلب</option>
+      <option value="WHATSAPP" disabled={!allowWhatsApp}>واتساب إلى رقم التواصل المدرسي</option>
+      <option value="MANUAL">تسليم موثّق بعد التحقق الحضوري</option>
+    </SelectField>
   );
 }
 function Registrations() {
+  const student = studentLabel(useActiveSchoolType(), true);
   const key = useStaffKey("registrations");
   const [page, setPage] = useState(1);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState("REVIEW");
   const [review, setReview] = useState<number | null>(null);
   const registrations = useQuery({
     queryKey: [...key, page, status],
@@ -410,58 +457,66 @@ function Registrations() {
   });
   return (
     <>
-      <div className={surface}>
-        <SelectField
-          label="حالة طلبات التسجيل"
-          value={status}
-          onChange={(event) => {
-            setStatus(event.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="">جميع الحالات</option>
-          {Object.entries(REQUEST_LABELS).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
+      <div className={surface + " space-y-4"}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-black text-slate-900">طلبات تسجيل أولياء الأمور</h2>
+            <p className="mt-1 text-sm text-slate-600">راجع الطلبات وتابع تسليم رابط التفعيل بعد الموافقة.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link to="?tab=settings" className="inline-flex min-h-11 items-center rounded-xl border border-slate-300 px-4 text-sm font-bold text-teal-800">
+              رابط تسجيل المدرسة
+            </Link>
+            <Button variant="secondary" loading={registrations.isFetching} onClick={() => void registrations.refetch()}>
+              <RefreshCw aria-hidden size={16} /> تحديث الطلبات
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="حالة طلبات التسجيل">
+          {Object.entries(registrationQueues).map(([value, label]) => (
+            <Button key={value} size="sm" aria-pressed={value === status}
+              variant={value === status ? "primary" : "secondary"}
+              onClick={() => { setStatus(value); setPage(1); }}>
+              {label}{value === status && registrations.data ? ` (${registrations.data.count})` : ""}
+            </Button>
           ))}
-        </SelectField>
+        </div>
       </div>
-      <ActivationReissue />
       {registrations.isPending && <PageSkeleton />}
       {registrations.isError && <ErrorState error={registrations.error} />}
       {registrations.isSuccess &&
         (registrations.data.results.length ? (
           <div className="space-y-3">
-            {registrations.data.results.map((item) => (
-              <article className={surface} key={item.id}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-black">{item.name}</h2>
-                    <p dir="ltr" className="mt-1 text-sm text-slate-500">
-                      {item.mobile_masked ?? item.mobile}
+            {registrations.data.results.map((item) => {
+              const stage = registrationStage(item, student);
+              const actionLabel = item.awaiting_custody_review
+                ? "عرض الطلب"
+                : item.needs_reapproval || item.status === "PENDING"
+                  ? "مراجعة الطلب"
+                  : item.status === "APPROVED" ? "متابعة التفعيل" : "عرض الطلب";
+              return (
+                <article className={surface + " grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"} key={item.id}>
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="break-words font-black text-slate-900">{item.name}</h3>
+                      <Badge tone={stage.tone} dot>{stage.label}</Badge>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      <bdi dir="ltr">{item.mobile_masked}</bdi> · {dateTime(item.created_at)}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {dateTime(item.created_at)}
-                    </p>
+                    <p className="text-sm leading-6 text-slate-700">{stage.next}</p>
                   </div>
-                  <Badge tone="neutral">
-                    {item.needs_reapproval ? "يلزم إعادة الاعتماد" : (REQUEST_LABELS[item.status] ?? item.status)}
-                  </Badge>
-                  <Button
-                    variant="secondary"
-                    onClick={() => setReview(item.id)}
-                  >
-                    مراجعة الطلب #{item.id}
+                  <Button variant={actionLabel === "عرض الطلب" ? "secondary" : "primary"} onClick={() => setReview(item.id)}>
+                    {actionLabel} #{item.id}
                   </Button>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
         ) : (
           <EmptyState
-            title="لا توجد طلبات تسجيل"
-            description="شارك رابط التسجيل بعد تفعيل استقبال الطلبات."
+            title={status === "REVIEW" ? "لا توجد طلبات تحتاج قرارًا" : "لا توجد طلبات في هذه الحالة"}
+            description="يمكنك تغيير الحالة لعرض الطلبات الأخرى."
           />
         ))}
       <Pagination
@@ -486,6 +541,9 @@ function RegistrationReview({
   const me = useMe();
   const canManagePermissions = me.data?.roles.includes("SCHOOL_MANAGER") === true;
   const key = useStaffKey("registrations");
+  const girls = me.data?.active_school?.school_type === "GIRLS";
+  const matchingStudent = girls ? "الطالبة المطابقة" : "الطالب المطابق";
+  const studentLabelText = studentLabel(me.data?.active_school?.school_type, true);
   const custodyKey = useStaffKey("custody-reviews");
   const queryClient = useQueryClient();
   const [decision, setDecision] = useState("APPROVE");
@@ -494,183 +552,219 @@ function RegistrationReview({
   const [reason, setReason] = useState("");
   const [bound, setBound] = useState(true);
   const [access, setAccess] = useState<GuardianAccess>(defaultGuardianAccess);
-  const [delivery, setDelivery] = useState<"EMAIL" | "SMS" | "MANUAL">("EMAIL");
+  const [delivery, setDelivery] = useState<ActivationDeliveryChannel>("EMAIL");
+  const [proof, setProof] = useState("");
+  const [reissueDelivery, setReissueDelivery] = useState<ActivationDeliveryChannel>("EMAIL");
   const [error, setError] = useState("");
+  const detailKey = [...key, id];
   const detail = useQuery({
-    queryKey: [...key, id],
+    queryKey: detailKey,
     queryFn: ({ signal }) => getRegistrationDetail(id, signal),
     retry: false,
   });
+  const request = detail.data?.request;
+  const whatsappApprovalAvailable = bound && detail.data?.student_match?.contact_matches === true;
+  const whatsappReissueAvailable = request?.whatsapp_available === true;
+  const selectedDecision = request?.needs_reapproval ? "APPROVE" : decision;
   const action = useMutation({
+    gcTime: 0,
     mutationFn: () =>
       decideRegistration(id, {
-        decision,
+        decision: selectedDecision,
         ...(student ? { student_id: Number(student) } : {}),
         verification_note: verification.trim(),
-        decision_reason: reason.trim(),
+        decision_reason: selectedDecision === "APPROVE" ? "" : reason.trim(),
         contact_bound: bound,
         delivery,
-        ...(decision === "APPROVE" && canManagePermissions ? { access_policy: access } : {}),
+        ...(selectedDecision === "APPROVE" && canManagePermissions ? { access_policy: access } : {}),
       }),
     onSuccess: (result) => {
+      queryClient.setQueryData<RegistrationDetail>(detailKey, (current) => current && ({
+        ...current,
+        request: {
+          ...current.request,
+          ...result.request,
+          awaiting_custody_review: !!result.custody_review_id,
+        },
+      }));
       void queryClient.invalidateQueries({ queryKey: key });
       if (result.custody_review_id) void queryClient.invalidateQueries({ queryKey: custodyKey });
+    },
+  });
+  const reissue = useMutation({
+    gcTime: 0,
+    mutationFn: () => reissueActivation(id, reissueDelivery, proof.trim()),
+    onSuccess: () => {
+      setProof("");
+      void queryClient.invalidateQueries({ queryKey: key });
     },
   });
   function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
-    if (decision === "APPROVE" && (!student || !verification.trim())) {
-      setError("اختر الطالب المحدد وسجل التحقق من هوية مقدم الطلب وصفته.");
+    if (selectedDecision === "APPROVE" && (!student || verification.trim().length < 10)) {
+      setError(`اختر ${matchingStudent} ووثّق التحقق من الهوية والصفة في 10 أحرف على الأقل.`);
       return;
     }
-    if (decision === "APPROVE" && verification.trim().length < 10) {
-      setError("دوّن طريقة التحقق من الهوية والصفة بما لا يقل عن 10 أحرف.");
+    if (selectedDecision === "APPROVE" && delivery === "WHATSAPP" && !whatsappApprovalAvailable) {
+      setError("اختر طريقة تسليم متاحة أو اربط الطلب برقم التواصل المطابق للسجل المدرسي.");
       return;
     }
-    if (decision !== "APPROVE" && !reason.trim()) {
-      setError("سجل سبب القرار.");
+    if (selectedDecision === "APPROVE" && bound && detail.data?.student_match?.contact_matches === false) {
+      setError("رقم الطلب يختلف عن السجل المدرسي. وثّق التحقق المستقل قبل فك ربط الطلب برقم التواصل المدرسي.");
+      return;
+    }
+    if (selectedDecision !== "APPROVE" && reason.trim().length < 3) {
+      setError("اكتب لولي الأمر المطلوب استكماله أو سبب الرفض.");
       return;
     }
     action.mutate();
   }
+  const stage = request ? registrationStage(request, studentLabelText) : undefined;
+  const reviewable = request && !request.awaiting_custody_review
+    && (request.status === "PENDING" || request.status === "NEEDS_INFO" || request.needs_reapproval);
+  const canReissue = request?.status === "APPROVED" && !request.needs_reapproval && !request.awaiting_custody_review;
+  const deliveryResult = reissue.data ?? action.data;
+  const pending = action.isPending || reissue.isPending;
   return (
-    <Modal title={`مراجعة طلب التسجيل #${id}`} onClose={onClose}>
+    <Modal title={`طلب التسجيل #${id}`} onClose={() => { if (!pending) onClose(); }}>
       {detail.isPending && <PageSkeleton />}
       {detail.isError && <ErrorState error={detail.error} />}
-      {detail.isSuccess && (
-        <form onSubmit={submit} className="space-y-4">
-          <p className="font-bold">{detail.data.request.name}</p>
-          <p dir="ltr">{detail.data.request.mobile}</p>
-          <p className="text-sm text-slate-500">
-            {detail.data.student_match?.national_id_masked ??
-              "راجع معرف الطالب مع مقدم الطلب"}
-          </p>
-          {detail.data.request.applicant_note && (
+      {detail.data && request && stage && (
+        <div className="space-y-4">
+          <section className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="break-words font-black">{request.name}</h3>
+              <Badge tone={stage.tone} dot>{stage.label}</Badge>
+              {request.status === "APPROVED" && (
+                <Button size="sm" variant="ghost" className="sm:ms-auto"
+                  loading={detail.isFetching} disabled={pending}
+                  onClick={() => void queryClient.invalidateQueries({ queryKey: key })}>تحديث الحالة</Button>
+              )}
+            </div>
+            <dl className="grid gap-2 text-sm text-slate-600 sm:grid-cols-2">
+              <div>
+                <dt>جوال مقدم الطلب</dt>
+                <dd className="font-bold"><bdi dir="ltr">{request.mobile}</bdi></dd>
+              </div>
+              <div>
+                <dt>صلة القرابة في الطلب</dt>
+                <dd className="break-words font-bold">{applicantRelationships[request.relationship_type] ?? request.relationship_type}</dd>
+              </div>
+            </dl>
+            <p className="text-sm leading-6 text-slate-700">{stage.next}</p>
+          </section>
+          {request.applicant_note && (
             <Alert title="استكمال مقدم الطلب">
-              {detail.data.request.applicant_note}
+              {request.applicant_note}
             </Alert>
           )}
-          <ActivationDeliveryHistory records={detail.data.activations ?? []} />
-          <SelectField
-            label="الطالب الذي تعتمد علاقته"
-            value={student}
-            onChange={(event) => setStudent(event.target.value)}
-          >
-            <option value="">اختر طالباً واحداً بصورة صريحة</option>
-            {[detail.data.student_match, ...detail.data.sibling_candidates]
-              .filter(
-                (item, index, all) =>
-                  item &&
-                  all.findIndex((candidate) => candidate?.id === item.id) ===
-                    index,
-              )
-              .map(
-                (item) =>
-                  item && (
-                    <option value={item.id} key={item.id}>
-                      {item.full_name} · {item.grade_name} · {item.section_name}
-                    </option>
-                  ),
-              )}
-          </SelectField>
-          {!detail.data.student_match && (
-            <Alert tone="warning" title="لا يوجد تطابق مؤكد">
-              راجع معرف الطالب مع مقدم الطلب قبل الاعتماد.
-            </Alert>
+          {request.status === "NEEDS_INFO" && request.decision_reason && (
+            <Alert title="المطلوب من ولي الأمر">{request.decision_reason}</Alert>
           )}
-          {detail.data.existing_relations.length > 0 && (
-            <Alert title="توجد علاقات سابقة">
-              {detail.data.existing_relations.length} علاقة مسجلة؛ راجع عدم
-              تعارض الصفة.
-            </Alert>
-          )}
-          <SelectField
-            label="قرار المدرسة"
-            value={decision}
-            onChange={(event) => setDecision(event.target.value)}
-          >
-            <option value="APPROVE">الموافقة</option>
-            <option value="NEEDS_INFO">طلب استكمال</option>
-            <option value="REJECT">الرفض</option>
-          </SelectField>
-          <TextareaField
-            label="توثيق التحقق من الهوية والصفة"
-            description="دوّن طريقة التحقق الفعلية من هوية مقدم الطلب وصفته، بما لا يقل عن 10 أحرف."
-            required={decision === "APPROVE"}
-            value={verification}
-            onChange={(event) => setVerification(event.target.value)}
-            maxLength={600}
-          />
-          <TextareaField
-            label="سبب القرار أو المطلوب استكماله"
-            required={decision !== "APPROVE"}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            maxLength={300}
-          />
-          {decision === "APPROVE" && (
-            <>
-              {canManagePermissions && <GuardianAccessFields value={access} onChange={setAccess} />}
-              <label className="flex min-h-11 items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={bound}
-                  onChange={(event) => setBound(event.target.checked)}
-                />
-                العلاقة تعتمد رقم التواصل المدرسي الحالي
-              </label>
-              <SelectField
-                label="تسليم التفعيل"
-                value={delivery}
-                onChange={(event) =>
-                  setDelivery(event.target.value as "EMAIL" | "SMS" | "MANUAL")
-                }
-              >
-                <option value="EMAIL">البريد الإلكتروني — التفعيل وتوثيق البريد</option>
-          <option value="SMS">SMS عبر تكامل المدرسة (مسار سابق)</option>
-                <option value="MANUAL">تسليم موثق بعد التحقق الحضوري</option>
+          {reviewable && !action.isSuccess && (
+            <form onSubmit={submit} className="space-y-4">
+              <SelectField label="قرار المدرسة" value={selectedDecision} onChange={(event) => {
+                setDecision(event.target.value);
+                setError("");
+                action.reset();
+              }} disabled={pending}>
+                <option value="APPROVE">{request.needs_reapproval ? "إعادة الاعتماد" : "الموافقة"}</option>
+                {!request.needs_reapproval && <>
+                  <option value="NEEDS_INFO">طلب استكمال</option>
+                  <option value="REJECT">الرفض</option>
+                </>}
               </SelectField>
-            </>
-          )}
-          {error && <Alert tone="danger" title={error} />}
-          {action.isError && <ErrorState error={action.error} />}
-          {action.isSuccess ? (
-            <>
-              <Alert tone="success" title={action.data.custody_review_id ? "أُحيل الطلب إلى تبويب مراجعة الحضانة للاعتماد الثاني" : "تم حفظ قرار المدرسة"} live />
-              <ActivationDeliveryResult status={action.data.delivery_status} />
-              {action.data.activation_url && (
-                <Alert tone="warning" title="رابط تفعيل شخصي يظهر مرة واحدة">
-                  <TextField
-                    label="رابط التفعيل"
-                    value={action.data.activation_url}
-                    readOnly
-                    dir="ltr"
-                  />
-                  <p className="mt-2">
-                    سلمه فقط لصاحب الصفة الذي جرى التحقق منه. الحساب الموجود
-                    يتطلب دخوله بكلمة مروره.
-                  </p>
-                  <Button
-                    className="mt-2"
-                    variant="secondary"
-                    onClick={() =>
-                      void navigator.clipboard?.writeText(
-                        action.data.activation_url ?? "",
-                      )
-                    }
-                  >
-                    نسخ رابط التفعيل
-                  </Button>
-                </Alert>
+              {selectedDecision === "APPROVE" ? (
+                <>
+                  <SelectField label={girls ? "الطالبة التي تعتمد علاقتها" : "الطالب الذي تعتمد علاقته"} value={student}
+                    onChange={(event) => setStudent(event.target.value)} required>
+                    <option value="">اختر {matchingStudent}</option>
+                    {detail.data.student_match && (
+                      <option value={detail.data.student_match.id}>{detail.data.student_match.full_name}</option>
+                    )}
+                  </SelectField>
+                  {detail.data.student_match ? (
+                    <p className="text-sm text-slate-600">معرّف {studentLabelText} <bdi dir="ltr">{detail.data.student_match.national_id_masked || "—"}</bdi></p>
+                  ) : (
+                    <Alert tone="warning" title={`تعذّر مطابقة معرّف ${studentLabelText}`}>
+                      أرسل طلب استكمال لولي الأمر للتحقق من المعرّف قبل الموافقة.
+                    </Alert>
+                  )}
+                  {detail.data.existing_relations.length > 0 && (
+                    <Alert title="توجد علاقات سابقة">تحقق من الصفة والصلاحيات قبل الاعتماد.</Alert>
+                  )}
+                  <TextareaField label="توثيق التحقق من الهوية والصفة" required
+                    value={verification} onChange={(event) => setVerification(event.target.value)} maxLength={600} />
+                  <label className="flex min-h-11 items-center gap-2 text-sm">
+                    <input type="checkbox" checked={bound} onChange={(event) => setBound(event.target.checked)} />
+                    ربط العلاقة برقم التواصل المدرسي الحالي
+                  </label>
+                  {detail.data.student_match?.contact_matches === false && (
+                    <Alert tone="warning" title="جوال الطلب يختلف عن السجل المدرسي">
+                      تحقّق من الهوية والصفة بشكل مستقل قبل اختيار المتابعة دون ربط العلاقة برقم التواصل المدرسي.
+                    </Alert>
+                  )}
+                  <ActivationChannelSelect label="تسليم التفعيل" value={delivery}
+                    onChange={setDelivery} allowWhatsApp={whatsappApprovalAvailable} />
+                  {canManagePermissions && (
+                    <details className="rounded-xl border border-slate-200 p-3">
+                      <summary className="cursor-pointer font-bold">صلاحيات ولي الأمر والحضانة</summary>
+                      <div className="mt-3"><GuardianAccessFields value={access} onChange={setAccess} /></div>
+                    </details>
+                  )}
+                </>
+              ) : (
+                <TextareaField label={selectedDecision === "NEEDS_INFO" ? "المعلومات المطلوبة من ولي الأمر" : "سبب الرفض الذي سيظهر لولي الأمر"}
+                  required value={reason} onChange={(event) => setReason(event.target.value)}
+                  maxLength={300} description="تظهر هذه الرسالة في رابط متابعة الطلب." />
               )}
-            </>
-          ) : (
-            <Button type="submit" fullWidth loading={action.isPending}>
-              حفظ القرار
-            </Button>
+              {error && <Alert tone="danger" title={error} />}
+              {action.isError && <ErrorState error={action.error} />}
+              <Button type="submit" fullWidth loading={action.isPending}
+                disabled={selectedDecision === "APPROVE" && !detail.data.student_match}>
+                {selectedDecision === "APPROVE" ? "اعتماد الطلب وتسليم التفعيل" : selectedDecision === "NEEDS_INFO" ? "إرسال طلب الاستكمال" : "رفض الطلب"}
+              </Button>
+            </form>
           )}
-        </form>
+          {action.isSuccess && (
+            <Alert tone="success" title={action.data.custody_review_id ? "أُحيل الطلب للاعتماد الثاني" : "تم حفظ قرار المدرسة"} live />
+          )}
+          <ActivationDeliveryResult status={deliveryResult?.delivery_status} />
+          {deliveryResult?.activation_url && (
+            <ActivationLink key={deliveryResult.activation_url} url={deliveryResult.activation_url}
+              whatsappMobile={deliveryResult.activation_recipient_mobile} />
+          )}
+          {canReissue && (
+            <details className="rounded-xl border border-slate-200 p-4">
+              <summary className="cursor-pointer font-bold">إعادة تسليم رابط التفعيل</summary>
+              <form onSubmit={(event) => {
+                event.preventDefault();
+                if (proof.trim().length >= 10 && (reissueDelivery !== "WHATSAPP" || whatsappReissueAvailable)) {
+                  reissue.mutate();
+                }
+              }} className="mt-3 space-y-3">
+                <p className="text-sm text-slate-600">إصدار رابط جديد لهذا الطلب يلغي الرابط السابق.</p>
+                <ActivationChannelSelect label="طريقة إعادة تسليم التفعيل" value={reissueDelivery}
+                  onChange={setReissueDelivery} allowWhatsApp={whatsappReissueAvailable} />
+                <TextareaField label="توثيق التحقق الحديث من صاحب الصفة" value={proof}
+                  onChange={(event) => setProof(event.target.value)} required maxLength={600}
+                  description="دوّن في 10 أحرف على الأقل كيف تحققت من صاحب الطلب." />
+                {reissue.isError && <ErrorState error={reissue.error} />}
+                <Button type="submit" loading={reissue.isPending}
+                  disabled={proof.trim().length < 10 || (reissueDelivery === "WHATSAPP" && !whatsappReissueAvailable)}>
+                  إصدار وتسليم تفعيل جديد
+                </Button>
+              </form>
+            </details>
+          )}
+          {!!detail.data.activations?.length && (
+            <details className="rounded-xl border border-slate-200 p-3">
+              <summary className="cursor-pointer font-bold">عرض سجل تسليم التفعيل</summary>
+              <div className="mt-3"><ActivationDeliveryHistory records={detail.data.activations} /></div>
+            </details>
+          )}
+        </div>
       )}
     </Modal>
   );
@@ -688,11 +782,12 @@ function GuardianAccessFields({ value, onChange, requireReference }: {
   onChange: (value: GuardianAccess) => void;
   requireReference?: boolean;
 }) {
+  const studentLabelText = studentLabel(useActiveSchoolType(), true);
   return (
     <fieldset className="space-y-2 rounded-xl border border-slate-200 p-3">
       <legend className="px-1 text-sm font-bold">الصفة وصلاحيات البوابة</legend>
       <PermissionCheck label="الحضانة مثبتة لهذا الشخص" checked={value.is_custodian} onChange={(is_custodian) => onChange({ ...value, is_custodian })} />
-      <PermissionCheck label="الاطلاع على بيانات الطالب" checked={value.can_view} onChange={(can_view) => onChange({ ...value, can_view, can_submit: can_view && value.can_submit, receive_notifications: can_view && value.receive_notifications })} />
+      <PermissionCheck label={`الاطلاع على بيانات ${studentLabelText}`} checked={value.can_view} onChange={(can_view) => onChange({ ...value, can_view, can_submit: can_view && value.can_submit, receive_notifications: can_view && value.receive_notifications })} />
       <PermissionCheck label="تقديم الطلبات وتأكيد الاطلاع" checked={value.can_submit} disabled={!value.can_view} onChange={(can_submit) => onChange({ ...value, can_submit })} />
       <PermissionCheck label="استقبال تنبيهات البوابة" checked={value.receive_notifications} disabled={!value.can_view} onChange={(receive_notifications) => onChange({ ...value, receive_notifications })} />
       <TextField label="مرجع إثبات الصفة أو التخويل" maxLength={150} required={value.is_custodian || requireReference}
@@ -706,6 +801,7 @@ function PermissionCheck({ label, checked, onChange, disabled }: { label: string
 }
 
 function Relations({ canManagePermissions }: { canManagePermissions: boolean }) {
+  const student = studentLabel(useActiveSchoolType(), true);
   const key = useStaffKey("relations");
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState("");
@@ -719,7 +815,7 @@ function Relations({ canManagePermissions }: { canManagePermissions: boolean }) 
   return (
     <>
       <div className={`${surface} grid gap-3 sm:grid-cols-2`}>
-        <TextField label="بحث باسم الطالب" type="search" value={search} maxLength={150} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+        <TextField label={`بحث باسم ${student}`} type="search" value={search} maxLength={150} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
         <SelectField
           label="حالة العلاقات"
           value={status}
@@ -799,6 +895,8 @@ function Relations({ canManagePermissions }: { canManagePermissions: boolean }) 
 function GuardianPermissionsDialog({ relation, onClose }: { relation: StaffRelation; onClose: () => void }) {
   const me = useMe();
   const schoolId = me.data?.active_school?.id ?? 0;
+  const student = studentLabel(me.data?.active_school?.school_type, true);
+  const forStudent = me.data?.active_school?.school_type === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب";
   const key = schoolScopedKey(schoolId, "parents", "relations");
   const queryClient = useQueryClient();
   const [access, setAccess] = useState<GuardianAccess>({
@@ -840,15 +938,15 @@ function GuardianPermissionsDialog({ relation, onClose }: { relation: StaffRelat
       ) : (
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); action.mutate(); }}>
         <GuardianAccessFields value={access} onChange={setAccess} requireReference={pickup || formalRestriction} />
-        <PermissionCheck label="تطبيق قيد رسمي على هذا الطالب فورًا" checked={formalRestriction} onChange={setFormalRestriction} />
+        <PermissionCheck label={me.data?.active_school?.school_type === "GIRLS" ? "تطبيق قيد رسمي على هذه الطالبة فورًا" : "تطبيق قيد رسمي على هذا الطالب فورًا"} checked={formalRestriction} onChange={setFormalRestriction} />
         {formalRestriction && <p className="text-xs text-slate-600">تُمنع الصلاحيات المحددة فورًا. يحتاج منح الصلاحيات أو رفع القيد إلى اعتماد موظف آخر.</p>}
         <fieldset className="space-y-2 rounded-xl border border-slate-200 p-3">
           <legend className="px-1 text-sm font-bold">الرسائل والاستلام</legend>
           <PermissionCheck label="تعيين هذا الحساب مستلمًا لرسائل الغياب النصية" checked={sms} disabled={relation.status !== "ACTIVE" && !sms} onChange={setSms} />
           <p className="text-xs text-slate-600">اختيار هذا الحساب ينقل رسائل الغياب النصية إليه من المستلم السابق.</p>
-          <PermissionCheck label="حصر الرسائل النصية بمستلم معتمد لهذا الطالب" checked={manageSms || sms} disabled={relation.sms_managed || sms} onChange={setManageSms} />
-          <PermissionCheck label="تخويل هذا الشخص باستلام الطالب" checked={pickup} disabled={relation.status !== "ACTIVE" && !pickup} onChange={setPickup} />
-          <PermissionCheck label="حصر الاستلام بالمخوّلين لهذا الطالب" checked={managePickup || pickup} disabled={relation.pickup_managed || pickup} onChange={setManagePickup} />
+          <PermissionCheck label={`حصر الرسائل النصية بمستلم معتمد ${forStudent}`} checked={manageSms || sms} disabled={relation.sms_managed || sms} onChange={setManageSms} />
+          <PermissionCheck label={`تخويل هذا الشخص باستلام ${student}`} checked={pickup} disabled={relation.status !== "ACTIVE" && !pickup} onChange={setPickup} />
+          <PermissionCheck label={`حصر الاستلام بالمخوّلين ${forStudent}`} checked={managePickup || pickup} disabled={relation.pickup_managed || pickup} onChange={setManagePickup} />
           {pickup && <TextField label="آخر أربعة أرقام من هوية المستلم" required dir="ltr" inputMode="numeric" pattern="[0-9]{4}" maxLength={4}
             value={lastFour} onChange={(event) => setLastFour(toLatinDigits(event.target.value).replace(/\D/g, "").slice(0, 4))} />}
         </fieldset>
@@ -942,6 +1040,7 @@ const staffRequestStatusTone = {
 } as const;
 
 function StaffRequests({ defaultStage }: { defaultStage: StaffRequestStage }) {
+  const student = studentLabel(useActiveSchoolType(), true);
   const key = useStaffKey("requests");
   const [stage, setStage] = useState(defaultStage);
   const [type, setType] = useState<FamilyRequest["type"] | "">("");
@@ -1002,7 +1101,7 @@ function StaffRequests({ defaultStage }: { defaultStage: StaffRequestStage }) {
             setSearch(toLatinDigits(searchInput.trim()));
             setPage(1);
           }}>
-          <TextField label="البحث في الطلبات" type="search" placeholder="اسم الطالب أو رقمه أو رقم الطلب"
+          <TextField label="البحث في الطلبات" type="search" placeholder={`اسم ${student} أو الرقم الأكاديمي أو رقم الطلب`}
             maxLength={100} value={searchInput} onChange={(event) => setSearchInput(event.target.value)} />
           <SelectField label="نوع الطلب" value={type} onChange={(event) => {
             const value = event.target.value;
@@ -1078,7 +1177,7 @@ function StaffRequests({ defaultStage }: { defaultStage: StaffRequestStage }) {
           </div>
         ) : (
           <EmptyState title={emptyTitle} description={search || type
-            ? "جرّب البحث باسم الطالب أو رقم الطلب، أو اختر نوعًا آخر."
+            ? `جرّب البحث باسم ${student} أو رقم الطلب، أو اختر نوعًا آخر.`
             : stage === "PENDING" ? "يمكنك متابعة الطلبات التي تنتظر مرفقًا أو ردًا في «بانتظار الاستكمال»."
             : undefined} />
         ))}
@@ -1150,6 +1249,7 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
   );
   const key = useStaffKey("requests");
   const me = useMe();
+  const student = studentLabel(useActiveSchoolType(), true);
   const queryClient = useQueryClient();
   const [decision, setDecision] = useState("");
   const [note, setNote] = useState("");
@@ -1185,7 +1285,7 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
         }}
       >
         <dl className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2">
-          <div><dt className="text-slate-600">الطالب</dt><dd className="font-bold">{request.student_name ?? "—"}</dd></div>
+          <div><dt className="text-slate-600">{student}</dt><dd className="font-bold">{request.student_name ?? "—"}</dd></div>
           <div><dt className="text-slate-600">الحالة</dt><dd>{REQUEST_LABELS[latest.status]}</dd></div>
           <div><dt className="text-slate-600">مقدم الطلب</dt><dd>{request.requester_name || "—"}</dd></div>
           <div><dt className="text-slate-600">وقت تقديم الطلب</dt><dd>{dateTime(request.created_at)}</dd></div>
@@ -1279,6 +1379,7 @@ function FamilyDecisionForm({ latestRequest, detailError, refreshing, onRefresh,
   );
 }
 function Contacts() {
+  const student = studentLabel(useActiveSchoolType(), true);
   const key = useStaffKey("contacts");
   const queryClient = useQueryClient();
   const [reviewPage, setReviewPage] = useState(1);
@@ -1316,7 +1417,7 @@ function Contacts() {
   return (
     <div className="space-y-4">
       <Alert title="مراجعة التواصل مستقلة عن اعتماد العلاقة">
-        إنهاء المراجعة لا يعيد صلاحية متابعة الطالب تلقائياً. أعد اعتماد العلاقة
+        إنهاء المراجعة لا يعيد صلاحية متابعة {student} تلقائياً. أعد اعتماد العلاقة
         بعد التحقق من صفة صاحب الحساب.
       </Alert>
       <section className={surface}>
@@ -1383,7 +1484,7 @@ function Contacts() {
             key={block.id}
           >
             <p className="font-bold">
-              {block.student_name ?? `الطالب #${block.student_id}`}
+              {block.student_name ?? `${student} #${block.student_id}`}
             </p>
             <p dir="ltr" className="mt-1 text-sm">
               {block.mobile_masked}
@@ -1484,6 +1585,8 @@ function Contacts() {
   );
 }
 function ContactEditor({ onSaved }: { onSaved: () => void }) {
+  const schoolType = useActiveSchoolType();
+  const studentLabelText = studentLabel(schoolType, true);
   const [kind, setKind] = useState("CONTACT");
   const [student, setStudent] = useState("");
   const [relation, setRelation] = useState("");
@@ -1531,7 +1634,7 @@ function ContactEditor({ onSaved }: { onSaved: () => void }) {
       (kind !== "CONTACT" && !mobile.trim()) ||
       (kind === "GLOBAL" && Number(relation) < 1)
     ) {
-      setError("أكمل الطالب والجوال الصحيح وسبب الإجراء وتوثيق التحقق.");
+      setError(`حدّد ${studentLabelText} وأدخل رقم الجوال الصحيح وسبب الإجراء وتوثيق التحقق.`);
       return;
     }
     action.mutate();
@@ -1551,12 +1654,12 @@ function ContactEditor({ onSaved }: { onSaved: () => void }) {
           }}
         >
           <option value="CONTACT">تحديث رقم التواصل المدرسي</option>
-          <option value="BLOCK">حظر رقم ثبت تعارض موثوقيته لهذا الطالب</option>
+          <option value="BLOCK">حظر رقم ثبت تعارض موثوقيته {schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}</option>
           <option value="GLOBAL">طلب مراجعة تغيير جوال الدخول العالمي</option>
         </SelectField>
         <div className={fieldGrid}>
           <TextField
-            label="رقم سجل الطالب"
+            label={`رقم سجل ${studentLabelText}`}
             type="number"
             min="1"
             required
@@ -1565,7 +1668,7 @@ function ContactEditor({ onSaved }: { onSaved: () => void }) {
           />
           {kind === "GLOBAL" && (
             <TextField
-              label="رقم علاقة الحساب بالطالب"
+              label={`رقم علاقة الحساب ب${studentLabelText}`}
               type="number"
               min="1"
               required

@@ -44,6 +44,7 @@ from students.services import structure as structure_service
 from students.services.imports import mapping as mapping_service
 from students.services.imports import parser as parser_service
 from students.services.imports import review as review_service
+from students.services.imports import validation as validation_service
 from students.services.queries import students_queryset
 from students.tasks import commit_student_import_job, process_import_job
 
@@ -87,7 +88,7 @@ class StudentCreateSerializer(serializers.Serializer):
     def validate_full_name(self, value):
         value = value.strip()
         if len(value) < 2:
-            raise serializers.ValidationError("أدخل اسم الطالب كاملًا.")
+            raise serializers.ValidationError("أدخل الاسم الكامل.")
         return value
 
     def validate_national_id(self, value):
@@ -133,7 +134,7 @@ class StudentPatchSerializer(serializers.Serializer):
     def validate_full_name(self, value):
         value = value.strip()
         if len(value) < 2:
-            raise serializers.ValidationError("أدخل اسم الطالب كاملًا.")
+            raise serializers.ValidationError("أدخل الاسم الكامل.")
         return value
 
     def validate_national_id(self, value):
@@ -179,7 +180,7 @@ class StudentListView(SchoolScopedAPIView):
         if year is None:
             raise ApiError(
                 "ACTIVE_ACADEMIC_YEAR_REQUIRED",
-                "يجب تفعيل عام دراسي قبل إضافة طالب.",
+                "يجب تفعيل عام دراسي قبل إضافة سجل جديد.",
                 status_code=409,
             )
         section = get_object_or_404(
@@ -239,7 +240,7 @@ class StudentDetailView(SchoolScopedAPIView):
             if year is None:
                 raise ApiError(
                     "ACTIVE_ACADEMIC_YEAR_REQUIRED",
-                    "يجب تفعيل عام دراسي قبل تعديل فصل الطالب.",
+                    "يجب تفعيل عام دراسي قبل تعديل الفصل المسجل.",
                     status_code=409,
                 )
             section = get_object_or_404(
@@ -464,15 +465,15 @@ class SectionDetailView(SchoolScopedAPIView):
 
 
 IMPORT_ERROR_MESSAGES = {
-    "IMPORT_EMPTY_FILE": "لا توجد صفوف بيانات للاستيراد. أضف بيانات الطلاب ثم ارفع الملف.",
+    "IMPORT_EMPTY_FILE": "لا توجد صفوف بيانات للاستيراد. أضف السجلات ثم ارفع الملف.",
     "ACTIVE_ACADEMIC_YEAR_REQUIRED": (
         "تغير العام الدراسي النشط منذ رفع الملف. أعد الاستيراد من جديد."
     ),
     "IMPORT_COMMIT_FAILED": "تعذر تثبيت بيانات الاستيراد. حاول مرة أخرى أو تواصل مع الدعم.",
     "IMPORT_PREVIEW_STALE": (
-        "تغيرت بيانات الطلاب منذ إنشاء المعاينة. راجع المعاينة المحدثة ثم أعد الاعتماد."
+        "تغيرت بيانات السجلات منذ إنشاء المعاينة. راجع المعاينة المحدثة ثم أعد الاعتماد."
     ),
-    "STUDENT_LIMIT_EXCEEDED": "تجاوز عدد الطلاب حد الباقة. يرجى ترقية الباقة.",
+    "STUDENT_LIMIT_EXCEEDED": "تجاوز عدد السجلات حد الباقة. يرجى ترقية الباقة.",
     "IMPORT_ROWS_REQUIRE_REVIEW": (
         "عالج جميع الصفوف ذات الأخطاء أو التكرارات قبل اعتماد الاستيراد."
     ),
@@ -644,7 +645,8 @@ class ImportProcessView(SchoolScopedAPIView):
         mapping = request.data.get("mapping") or job.summary.get("suggested_mapping") or {}
         mapping = {k: v for k, v in mapping.items() if v is not None}
         mapping_service.validate_mapping(
-            mapping, headers_count=len(job.headers), headers=job.headers
+            mapping, headers_count=len(job.headers), headers=job.headers,
+            school_type=request.school.school_type,
         )
 
         job.column_mapping = mapping
@@ -692,7 +694,13 @@ class ImportPreviewView(SchoolScopedAPIView):
                     "status": r.status,
                     "data": r.data,  # الهوية فيه مقنعة فقط
                     "error_codes": r.error_codes,
-                    "error_message": r.error_message,
+                    "error_message": (
+                        validation_service.error_message_for(r.error_codes)
+                        if r.error_codes and all(
+                            code in validation_service.ERROR_MESSAGES for code in r.error_codes
+                        )
+                        else r.error_message
+                    ),
                 }
                 for r in page
             ]
@@ -864,7 +872,9 @@ class StudentAttendanceProfileView(SchoolScopedAPIView):
         from_date, to_date = _profile_dates(request)
         return Response(
             {
-                "student": attendance_profile_service.serialize_student_header(student),
+                "student": attendance_profile_service.serialize_student_header(
+                    student, school_type=request.school.school_type,
+                ),
                 "period": {"from": from_date.isoformat(), "to": to_date.isoformat()},
                 "attendance": attendance_profile_service.get_profile_summary(
                     school=request.school, student=student, from_date=from_date, to_date=to_date
@@ -894,9 +904,9 @@ class StudentAttendanceDaysView(SchoolScopedAPIView):
                 {
                     "date": row.attendance_date,
                     "absence_status": row.absence_status,
-                    "absence_status_label": attendance_profile_service.ABSENCE_LABELS[
-                        row.absence_status
-                    ],
+                    "absence_status_label": attendance_profile_service.absence_label(
+                        row.absence_status, request.school.school_type
+                    ),
                     "section": {
                         "id": row.section_id,
                         "name": row.section.name,
@@ -1034,11 +1044,11 @@ class StudentAttendanceChangesView(SchoolScopedAPIView):
                     "period": change.session.bell_period_snapshot,
                     "previous_status": change.previous_status,
                     "new_status": change.new_status,
-                    "previous_status_label": attendance_profile_service.MARK_LABELS.get(
-                        change.previous_status, change.previous_status
+                    "previous_status_label": attendance_profile_service.mark_label(
+                        change.previous_status, request.school.school_type
                     ),
-                    "new_status_label": attendance_profile_service.MARK_LABELS.get(
-                        change.new_status, change.new_status
+                    "new_status_label": attendance_profile_service.mark_label(
+                        change.new_status, request.school.school_type
                     ),
                     "reason": change.reason or None,
                     "actor": (
