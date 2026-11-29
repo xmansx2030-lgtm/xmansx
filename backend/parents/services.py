@@ -33,8 +33,13 @@ from parents.models import (
 from parents.security import contact_hash, decrypt_value, encrypt_value, mobile_hash, token_hash
 from schools.models import School, SchoolStatus
 from students.models import Student
-from subscriptions.access import FULL, get_school_access_mode
-from subscriptions.entitlements import require_feature
+from subscriptions.access import (
+    FULL,
+    get_school_access_mode,
+    live_subscription,
+    subscription_access_mode,
+)
+from subscriptions.entitlements import parent_portal_enabled, require_feature
 from subscriptions.models import EntitlementKey
 
 GENERIC_RECEIPT = "تم استلام طلبك، وستقوم المدرسة بمراجعته."
@@ -91,9 +96,16 @@ def registration_config(token):
         raise ApiError("REGISTRATION_UNAVAILABLE", "التسجيل غير متاح حالياً.", status_code=404)
     with tenant_context(school_id=item["school_id"]):
         school = School.objects.filter(id=item["school_id"], status=SchoolStatus.ACTIVE).first()
-        if school is None or get_school_access_mode(school) != FULL:
+        if school is None:
             raise ApiError("REGISTRATION_UNAVAILABLE", "التسجيل غير متاح حالياً.", status_code=404)
-        require_feature(school, EntitlementKey.PARENT_PORTAL)
+        subscription = live_subscription(school, with_parent_portal=True)
+        enabled = parent_portal_enabled(school, subscription=subscription)
+        plan_hides_registration = (
+            not enabled and EntitlementKey.PARENT_PORTAL not in school.feature_access
+        )
+        if plan_hides_registration or subscription_access_mode(subscription) != FULL:
+            raise ApiError("REGISTRATION_UNAVAILABLE", "التسجيل غير متاح حالياً.", status_code=404)
+        require_feature(school, EntitlementKey.PARENT_PORTAL, enabled=enabled)
         return school
 
 
@@ -158,7 +170,11 @@ def receipt_status(receipt: str, *, applicant_note=None):
     with tenant_context(school_id=index["school_id"]), transaction.atomic():
         lock_parent_school(index["school_id"])
         item = GuardianRegistrationRequest.objects.select_for_update().get(id=index["id"])
-        require_feature(item.school, EntitlementKey.PARENT_PORTAL)
+        school = item.school
+        enabled = parent_portal_enabled(school)
+        if not enabled and EntitlementKey.PARENT_PORTAL not in school.feature_access:
+            return {"status": "PENDING", "message": GENERIC_RECEIPT}
+        require_feature(school, EntitlementKey.PARENT_PORTAL, enabled=enabled)
         if applicant_note and item.status == RegistrationStatus.NEEDS_INFO:
             item.applicant_note = applicant_note
             item.status = RegistrationStatus.PENDING
