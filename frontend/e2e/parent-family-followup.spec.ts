@@ -28,7 +28,8 @@ for (const viewport of viewports) {
     const manager = await playwright.request.newContext({ baseURL: FRONTEND_URL, ignoreHTTPSErrors: false });
     const vice = await playwright.request.newContext({ baseURL: FRONTEND_URL, ignoreHTTPSErrors: false });
     const contexts = [parent, manager, vice];
-    const school = fixture.schools[0]!;
+    // The first school has an approved attendance correction and a partial-absence day.
+    const school = fixture.schools[1]!;
     const child = fixture.acceptance.children.find(item => item.school_id === school.id)!;
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -52,13 +53,14 @@ for (const viewport of viewports) {
         const link = item.getByRole("link", { name: "مراجعة عذر ولي الأمر" });
         // The queue may contain enough existing kinds to require expansion.
         const expand = page.getByRole("button", { name: /^عرض بقية المهام/ });
-        if (await expand.isVisible()) await expand.click();
+        await expect(link.or(expand).first()).toBeVisible();
+        if (!(await link.isVisible())) await expand.click();
         await expect(link).toBeVisible();
         await expect(link).toHaveAttribute("href", path);
         await link.click();
         const dialog = page.getByRole("dialog");
         await expect(dialog.getByText(child.student_name, { exact: true })).toBeVisible();
-        await expect(dialog.getByText(fixture.date, { exact: true })).toBeVisible();
+        await expect(dialog.locator(`time[datetime="${fixture.date}"]`)).toBeVisible();
         await expect(dialog.getByText(/الحصة 1/)).toBeVisible();
         await expect(dialog.getByText("ولي حالات القبول الصناعية", { exact: true })).toBeVisible();
         await expect(dialog.getByRole("button", { name: "حفظ قرار الطلب" })).toBeVisible();

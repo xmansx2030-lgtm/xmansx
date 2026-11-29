@@ -256,6 +256,7 @@ class Command(BaseCommand):
                             membership=manager,
                             decision=decision,
                             note="قرار صناعي موثق لاختبار الخدمة الحالية",
+                            expected_request_updated_at=excuse.updated_at,
                         )
                         child["excuses"].append({"id": excuse.id, "status": decision})
                     decide_request(

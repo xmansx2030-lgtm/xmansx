@@ -234,13 +234,21 @@ call_command('process_subscription_transitions')
   await page.getByTestId("import-file-input").setInputFiles(resolve(FIXTURES, "noor-1.xlsx"));
   await page.getByRole("button", { name: "رفع الملف" }).click();
   await page.getByRole("button", { name: "بدء التحليل" }).click();
-  await expect(page.getByText(/يتجاوز الاستيراد حد الباقة: 9 \/ 1/)).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
-  await page.getByRole("button", { name: "اعتماد الاستيراد" }).click();
-  // Commit is queued in Celery; the immediate 202 is not its final rejection.
-  await expect(page.getByText(/تجاوز عدد الطلاب حد الباقة/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/سيصل العدد إلى 9 \/ 1/)).toBeVisible({ timeout: 30_000 });
+  const continueButton = page.getByRole("button", { name: "متابعة إلى التأكيد" });
+  await expect(continueButton).toBeDisabled();
+
+  const jobsResponse = await manager.get("/api/v1/student-imports/");
+  expect(jobsResponse.ok()).toBe(true);
+  const jobs = (await jobsResponse.json()) as { id: number }[];
+  expect(jobs).toHaveLength(1);
+  const [job] = jobs;
+  const blockedCommit = await post(manager, `/student-imports/${job.id}/commit/`, {});
+  expect(blockedCommit.status()).toBe(202);
+  await expect.poll(async () => {
+    const response = await manager.get(`/api/v1/student-imports/${job.id}/`);
+    return (await response.json()).error_code;
+  }, { timeout: 30_000 }).toBe("STUDENT_LIMIT_EXCEEDED");
 
   const upgraded = await post(
     platform,
@@ -248,11 +256,10 @@ call_command('process_subscription_transitions')
     { plan_id: highPlan.id, reason: "Phase 16 E2E upgrade" },
   );
   expect(upgraded.status()).toBe(200);
-  const commitButton = page.getByRole("button", { name: "اعتماد الاستيراد" });
-  if (!(await commitButton.isVisible({ timeout: 5_000 }).catch(() => false))) {
-    await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
-  }
-  await commitButton.click();
+  await page.getByRole("button", { name: "إعادة التحقق من حد الباقة" }).click();
+  await expect(continueButton).toBeEnabled({ timeout: 30_000 });
+  await continueButton.click();
+  await page.getByRole("button", { name: "اعتماد الاستيراد" }).click();
   await expect(page.getByTestId("import-result")).toContainText("طلاب جدد: 8", {
     timeout: 60_000,
   });

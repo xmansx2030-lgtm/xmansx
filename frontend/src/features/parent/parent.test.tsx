@@ -1510,7 +1510,10 @@ describe("parent portal isolation and family workflows", () => {
     expect(within(dialog).getByText(/مرجع الحضانة/)).toBeInTheDocument();
     const approve = within(dialog).getByRole("button", { name: "اعتماد الحضانة والصلاحيات" });
     expect(approve).toBeDisabled();
-    await user.type(within(dialog).getByLabelText("نتيجة المراجعة أو سبب إغلاقها"), "تم التحقق المستقل من القرار");
+    const note = within(dialog).getByLabelText("نتيجة المراجعة أو سبب إغلاقها");
+    await user.type(note, "تم التحقق المستقل من القرار");
+    expect(note).toHaveValue("تم التحقق المستقل من القرار");
+    expect(approve).toBeEnabled();
     await user.click(approve);
     expect(await within(dialog).findByText("معتمدة")).toBeInTheDocument();
     const call = calls.find(({ url }) => url.includes("/custody-reviews/77/decision/"));

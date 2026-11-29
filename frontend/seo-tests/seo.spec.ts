@@ -61,9 +61,11 @@ test("interactive navigation keeps metadata accurate and private tokens out", as
   await page.route("**/api/**", (route) => route.fulfill({ status: route.request().url().includes("/auth/me/") ? 401 : 200, contentType: "application/json", body: route.request().url().includes("/auth/me/") ? '{"code":"UNAUTHENTICATED","message":"سجل الدخول","details":{}}' : "[]" }));
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await page.getByRole("tab", { name: /متابعة تربط المعلومة/ }).click();
-  await expect(page.getByRole("tabpanel")).toContainText("الأعذار والإنذارات");
-  await page.locator('a[href="/features/parent-portal"]').click();
+  const features = page.getByRole("navigation", { name: "تفاصيل مزايا المنصة" });
+  await features.getByRole("link", { name: "المتابعة الطلابية والإرشاد" }).click();
+  await expect(page.getByRole("heading", { name: /مراجعة الأعذار والإنذارات/ })).toBeVisible();
+  await page.goBack();
+  await features.getByRole("link", { name: "بوابة ولي الأمر" }).click();
   await expect(page.locator("h1")).toHaveText("بوابة ولي الأمر");
   await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", "https://mowadhabah.com/features/parent-portal");
   await page.getByRole("link", { name: "تسجيل الدخول", exact: true }).click();
