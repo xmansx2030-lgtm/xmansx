@@ -1,5 +1,8 @@
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
 
+// Each page uses its own API mocks for its signed-in role.
+test.use({ serviceWorkers: "block" });
+
 const TODAY = "2026-09-10";
 const GUARD_ME = {
   id: 70,
