@@ -10,6 +10,7 @@ import {
   Sparkles,
   Target,
   UserRound,
+  UsersRound,
   Waypoints,
 } from "lucide-react";
 import { useState } from "react";
@@ -17,8 +18,10 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
+import { Modal } from "@/components/Modal";
 import { PageHeader } from "@/components/PageHeader";
 import { Spinner } from "@/components/Spinner";
+import { Tabs } from "@/components/Tabs";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import { useSchoolFeatures } from "@/features/platform/schoolFeatures";
 import { PublicationEditor } from "@/features/parent/PublicationEditor";
@@ -53,10 +56,13 @@ import {
   getPlans,
   getSchoolTeachers,
   getSessions,
+  reassignCase,
   reopenCase,
   requestTeacherFollowUp,
   updateGoalStatus,
+  voidSession,
 } from "@/features/counseling/api";
+import { getCounselors } from "@/features/referrals/api";
 import { useActiveSchoolId, useActiveSchoolType } from "@/features/settings/hooks";
 import { localIsoDate } from "@/utils/dates";
 import { roleGenitivePluralLabel, roleLabel, studentLabel } from "@/utils/roles";
@@ -104,20 +110,21 @@ function metricValue(source: Record<string, unknown>, key: string): string {
 /** صفحة ملف المتابعة بتبويباتها (البنود 62-67). */
 export function CaseDetailPage() {
   const { caseId } = useParams<{ caseId: string }>();
-  const id = Number(caseId);
   const schoolId = useActiveSchoolId();
-  const schoolType = useActiveSchoolType();
+  const id = Number(caseId);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return <ErrorState error={new Error("رقم ملف المتابعة غير صالح.")} />;
+  }
+  return <CaseDetail key={`${schoolId}-${id}`} id={id} schoolId={schoolId} />;
+}
+
+function CaseDetail({ id, schoolId }: { id: number; schoolId: number }) {
   const me = useMe();
+  const schoolType = useActiveSchoolType();
   const familyEnabled = useSchoolFeatures()?.PARENT_PORTAL !== false;
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const requestedTab = params.get("tab");
-  const tab: Tab = TABS.some(([value]) => value === requestedTab) ? requestedTab as Tab : "overview";
-  const setTab = (value: Tab) => setParams((current) => {
-    const next = new URLSearchParams(current);
-    next.set("tab", value);
-    return next;
-  }, { replace: true });
+  const tab = TABS.find(([value]) => value === params.get("tab"))?.[0] ?? "overview";
   const [error, setError] = useState<unknown>(null);
 
   const [sessionType, setSessionType] = useState<SessionType>("STUDENT_MEETING");
@@ -137,15 +144,22 @@ export function CaseDetailPage() {
   const [requestType, setRequestType] = useState<RequestType>("CLASSROOM_BEHAVIOR");
   const [question, setQuestion] = useState("");
   const [requestDueDate, setRequestDueDate] = useState("");
-  const [closureReason, setClosureReason] = useState("IMPROVED");
-  const [improvement, setImprovement] = useState("IMPROVED");
+  const [closureReason, setClosureReason] = useState("");
+  const [improvement, setImprovement] = useState("NOT_ASSESSED");
   const [outcomeSummary, setOutcomeSummary] = useState("");
   const [reopenReason, setReopenReason] = useState("");
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [sessionToVoid, setSessionToVoid] = useState<number | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [showAssignment, setShowAssignment] = useState(false);
+  const [nextCounselor, setNextCounselor] = useState("");
+  const isManager = me.data?.roles.includes("SCHOOL_MANAGER") === true;
 
   const detail = useQuery({
     queryKey: schoolScopedKey(schoolId, "case", id),
     queryFn: ({ signal }) => getCase(id, signal),
     enabled: schoolId > 0 && Number.isInteger(id),
+    refetchOnWindowFocus: "always",
   });
   const sessions = useQuery({
     queryKey: schoolScopedKey(schoolId, "case-sessions", id),
@@ -170,37 +184,51 @@ export function CaseDetailPage() {
   const teachers = useQuery({
     queryKey: schoolScopedKey(schoolId, "case-teachers"),
     queryFn: ({ signal }) => getSchoolTeachers(signal),
-    enabled: tab === "requests" && schoolId > 0,
+    enabled: tab === "requests" && schoolId > 0 && detail.data?.can_manage === true && detail.data.status !== "CLOSED",
+  });
+  const counselors = useQuery({
+    queryKey: schoolScopedKey(schoolId, "referral-counselors"),
+    queryFn: ({ signal }) => getCounselors(signal),
+    enabled: schoolId > 0 && isManager && showAssignment,
   });
 
-  const refresh = async (...keys: string[]) => {
-    await queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "case", id) });
-    await queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "counselor-dashboard") });
-    await queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "counselor-cases") });
-    for (const key of keys) {
-      await queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, key, id) });
-    }
-  };
-
-  const mutate = <T,>(fn: () => Promise<T>, ...keys: string[]) =>
-    fn()
-      .then(async () => {
-        setError(null);
-        await refresh(...keys);
-      })
-      .catch(setError);
-
-  const statusMutation = useMutation({
-    mutationFn: (next: (typeof NEXT_STATUSES)["OPEN"][number]) => changeCaseStatus(id, next),
-    onSuccess: () => refresh(),
+  const action = useMutation({
+    mutationFn: ({ run }: { run: () => Promise<unknown>; keys: string[] }) => run(),
+    onMutate: () => setError(null),
+    onSuccess: (_, { keys }) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "counselor-dashboard") }),
+      queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "counselor-cases") }),
+      ...Array.from(new Set(["case", "case-timeline", ...keys]), (key) =>
+        queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, key, id) }),
+      ),
+    ]),
     onError: setError,
   });
+  const mutate = (run: () => Promise<unknown>, ...keys: string[]) => {
+    if (!action.isPending) action.mutate({ run, keys });
+  };
+
+  const changeTab = (next: Tab) => {
+    setError(null);
+    setParams((previous) => {
+      if (next === "overview") previous.delete("tab");
+      else previous.set("tab", next);
+      return previous;
+    }, { replace: true, preventScrollReset: true });
+  };
+  const openTab = (next: Tab) => {
+    changeTab(next);
+    document.getElementById(`case-tab-${next}`)?.focus();
+  };
 
   if (detail.isPending) return <Spinner />;
   if (detail.isError) return <ErrorState error={detail.error} />;
   if (!detail.data) return null;
 
   const data = detail.data;
+  const replacementOptions = (counselors.data?.counselors ?? []).filter(
+    (counselor) => counselor.id !== data.counselor_membership_id,
+  );
   const activePlan = (plans.data ?? []).find((plan) => plan.status === "ACTIVE");
   const canManage = data.can_manage && data.status !== "CLOSED";
 
@@ -222,55 +250,48 @@ export function CaseDetailPage() {
         actions={<><Link to="/counselor" className="inline-flex min-h-11 items-center rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-bold text-white transition hover:bg-white/10">العودة للوحة</Link><Link to={`/students/${data.student_id}/attendance`} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 text-sm font-bold text-slate-950 shadow-lg transition hover:bg-slate-50"><BookOpenCheck aria-hidden size={17} /> ملف {studentLabel(schoolType, true)}</Link></>}
       />
 
-      <Button variant="secondary" className={familyEnabled ? "" : "text-slate-400"} onClick={() => setTab("family")}>متابعة ولي الأمر{!familyEnabled && <span className="mr-2 text-xs">يلزم اشتراك</span>}</Button>
+      <Button variant="secondary" className={familyEnabled ? "" : "text-slate-400"} onClick={() => openTab("family")}>متابعة ولي الأمر{!familyEnabled && <span className="mr-2 text-xs">يلزم اشتراك</span>}</Button>
 
-      {error != null && <ErrorState error={error} />}
+      {error != null && !confirmClose && sessionToVoid === null && !showAssignment && <ErrorState error={error} />}
+
+      {isManager && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm" aria-label="إسناد ملف المتابعة">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-800"><UsersRound aria-hidden size={19} /></span>
+            <div>
+              <h2 className="font-black text-slate-900">المسؤول عن الملف</h2>
+              <p className="mt-1 text-sm text-slate-600" data-testid="case-assigned-counselor">{data.counselor_name ?? "غير معيّن"}</p>
+            </div>
+          </div>
+          <Button variant="secondary" disabled={action.isPending} onClick={() => {
+            setError(null);
+            setNextCounselor("");
+            setShowAssignment(true);
+          }}>تغيير {roleLabel("COUNSELOR", schoolType)}</Button>
+        </section>
+      )}
 
       {canManage && NEXT_STATUSES[data.status].length > 0 && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-teal-100 bg-gradient-to-l from-teal-50 to-white p-4 shadow-sm" data-testid="case-actions">
           <div className="flex items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-950 text-teal-200"><Sparkles aria-hidden size={18} /></span><div><h2 className="font-black text-slate-900">الخطوة التالية في المتابعة</h2><p className="mt-1 text-xs leading-5 text-slate-600">حدّث مرحلة الملف عندما تنجز الإجراء الفعلي؛ يبقى السجل الزمني محفوظًا لكل انتقال.</p></div></div>
           <div className="flex flex-wrap gap-2">
             {NEXT_STATUSES[data.status].map((next) => (
-              <Button key={next} variant="secondary" data-testid={`status-${next}`} disabled={statusMutation.isPending} onClick={() => statusMutation.mutate(next)}>{CASE_STATUS_LABELS[next]}</Button>
+              <Button key={next} variant="secondary" data-testid={`status-${next}`} disabled={action.isPending} onClick={() => mutate(() => changeCaseStatus(id, next))}>{CASE_STATUS_LABELS[next]}</Button>
             ))}
           </div>
         </section>
       )}
 
-      <div
-        className="flex snap-x snap-mandatory gap-1 overflow-x-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm"
-        role="tablist"
-        aria-label="أقسام ملف المتابعة"
-      >
-        {TABS.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            id={`case-tab-${value}`}
-            aria-selected={tab === value}
-            tabIndex={tab === value ? 0 : -1}
-            onClick={() => setTab(value)}
-            className={`min-h-10 shrink-0 snap-start whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-bold transition ${
-              value === "family" && !familyEnabled
-                ? "bg-slate-50 text-slate-400"
-                : tab === value
-                ? "bg-slate-950 text-white shadow-sm"
-                : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
-            }`}
-          >
-            {value === "requests" ? `طلبات ${roleGenitivePluralLabel("TEACHER", schoolType)}` : label}
-            {value === "family" && !familyEnabled && <span className="mr-2 text-xs">يلزم اشتراك</span>}
-          </button>
-        ))}
-      </div>
+      <Tabs value={tab} items={TABS.map(([value, label]) => ({
+        value, label: value === "requests" ? `طلبات ${roleGenitivePluralLabel("TEACHER", schoolType)}` : value === "family" && !familyEnabled ? `${label} · يلزم اشتراك` : label,
+      }))} onChange={changeTab} label="أقسام ملف المتابعة" idPrefix="case" className="min-w-0 [&_button]:whitespace-nowrap" />
 
       {tab === "overview" && (
-        <div className="space-y-4" data-testid="case-overview">
+        <div className="space-y-4" role="tabpanel" id="case-panel-overview" aria-labelledby="case-tab-overview" tabIndex={0} data-testid="case-overview">
           <section className="grid gap-3 sm:grid-cols-3">
-            <button type="button" onClick={() => setTab("sessions")} className="group flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-teal-200 hover:shadow-md"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700"><MessageSquareReply aria-hidden size={18} /></span><span><span className="block text-sm font-black text-slate-900">{canManage ? "وثّق جلسة" : "سجل الجلسات"}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{canManage ? "سجّل ما تم في اللقاء أو الاتصال." : "راجع اللقاءات والاتصالات الموثقة دون تعديل."}</span></span></button>
-            <button type="button" onClick={() => setTab("plan")} className="group flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-teal-200 hover:shadow-md"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><ClipboardList aria-hidden size={18} /></span><span><span className="block text-sm font-black text-slate-900">{canManage ? "خطة وإجراءات" : "خطة المتابعة"}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{canManage ? "حوّل المتابعة إلى أهداف ومواعيد واضحة." : "اطّلع على الأهداف والإجراءات ومواعيدها."}</span></span></button>
-            <button type="button" onClick={() => setTab("requests")} className="group flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-start shadow-sm transition hover:-translate-y-0.5 hover:border-teal-200 hover:shadow-md"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-700"><FileText aria-hidden size={18} /></span><span><span className="block text-sm font-black text-slate-900">{canManage ? "اطلب متابعة" : `طلبات ${roleGenitivePluralLabel("TEACHER", schoolType)}`}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{canManage ? `اطلب ملاحظة مهنية من ${roleLabel("TEACHER", schoolType)}.` : "تابع الطلبات والردود المسجلة في الملف."}</span></span></button>
+            <button type="button" onClick={() => openTab("sessions")} className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-start shadow-sm transition-colors hover:border-teal-400"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700"><MessageSquareReply aria-hidden size={18} /></span><span><span className="block text-sm font-black text-slate-900">{canManage ? "وثّق جلسة" : "سجل الجلسات"}</span><span className="mt-1 block text-xs leading-5 text-slate-600">اللقاءات والاتصالات الموثقة</span></span></button>
+            <button type="button" onClick={() => openTab("plan")} className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-start shadow-sm transition-colors hover:border-teal-400"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><ClipboardList aria-hidden size={18} /></span><span><span className="block text-sm font-black text-slate-900">خطة المتابعة</span><span className="mt-1 block text-xs leading-5 text-slate-600">الأهداف والإجراءات ومواعيدها</span></span></button>
+            <button type="button" onClick={() => openTab("requests")} className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-start shadow-sm transition-colors hover:border-teal-400"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-700"><FileText aria-hidden size={18} /></span><span><span className="block text-sm font-black text-slate-900">{canManage ? "اطلب متابعة" : `طلبات ${roleGenitivePluralLabel("TEACHER", schoolType)}`}</span><span className="mt-1 block text-xs leading-5 text-slate-600">الملاحظات والردود المسجلة</span></span></button>
           </section>
 
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -295,24 +316,28 @@ export function CaseDetailPage() {
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm">
-            <p className="font-black text-slate-900">سبب الإحالة</p>
+            <h2 className="font-black text-slate-900">سبب الإحالة</h2>
             <p className="mt-2 leading-6 text-slate-700">{data.referral.description}</p>
             <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-600">
               فُتح الملف: {data.opened_at.slice(0, 10)} — بواسطة {data.opened_by_name ?? "—"}
             </p>
-            {data.status === "CLOSED" && (
-              <p className="mt-2 text-slate-700" data-testid="closure-summary">
-                أُغلق: {(data.closed_at ?? "").slice(0, 10)} — السبب:{" "}
-                {CLOSURE_REASONS[data.closure_reason] ?? data.closure_reason}
-                {data.improvement_status &&
-                  ` — النتيجة: ${CASE_IMPROVEMENT_LABELS[data.improvement_status] ?? data.improvement_status}`}
-              </p>
-            )}
           </div>
+
+          {data.status === "CLOSED" && (
+            <section className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-slate-700" data-testid="closure-summary">
+              <h2 className="font-black text-slate-900">نتيجة المتابعة</h2>
+              <dl className="mt-3 grid gap-3 sm:grid-cols-3">
+                <div><dt className="text-xs">تاريخ الإغلاق</dt><dd className="mt-1 font-bold"><bdi dir="ltr">{data.closed_at?.slice(0, 10) ?? "—"}</bdi></dd></div>
+                <div><dt className="text-xs">سبب الإغلاق</dt><dd className="mt-1 font-bold">{CLOSURE_REASONS[data.closure_reason] ?? data.closure_reason}</dd></div>
+                <div><dt className="text-xs">حالة التحسن</dt><dd className="mt-1 font-bold">{CASE_IMPROVEMENT_LABELS[data.improvement_status] ?? data.improvement_status}</dd></div>
+              </dl>
+              {data.outcome_summary && <p className="mt-4 whitespace-pre-wrap break-words border-t border-emerald-200 pt-3 leading-6">{data.outcome_summary}</p>}
+            </section>
+          )}
 
           {data.can_manage && data.status !== "CLOSED" && (
             <div className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/40 p-4 shadow-sm">
-              <div className="flex items-start gap-2"><CalendarClock aria-hidden size={18} className="mt-0.5 text-amber-700" /><div><p className="font-black text-slate-900">إغلاق الملف</p><p className="mt-1 text-xs leading-5 text-slate-600">سجّل نتيجة المتابعة قبل الإغلاق حتى تبقى المراجعة الإدارية واضحة.</p></div></div>
+              <div className="flex items-start gap-2"><CalendarClock aria-hidden size={18} className="mt-0.5 text-amber-700" /><div><h2 className="font-black text-slate-900">إغلاق الملف</h2><p className="mt-1 text-xs leading-5 text-slate-600">اختر سبب الإغلاق وسجّل النتيجة التي توصلت إليها.</p></div></div>
               <div className="flex flex-wrap items-end gap-3">
                 <label className="flex flex-col gap-1 text-sm">
                   سبب الإغلاق
@@ -322,6 +347,7 @@ export function CaseDetailPage() {
                     onChange={(event) => setClosureReason(event.target.value)}
                     className="rounded-lg border border-slate-300 px-3 py-2"
                   >
+                    <option value="" disabled>اختر سبب الإغلاق</option>
                     {Object.entries(CLOSURE_REASONS).map(([value, label]) => (
                       <option key={value} value={value}>
                         {label}
@@ -351,6 +377,7 @@ export function CaseDetailPage() {
                     value={outcomeSummary}
                     onChange={(event) => setOutcomeSummary(event.target.value)}
                     rows={2}
+                    maxLength={2000}
                     placeholder="ما الذي تحقق في المتابعة؟"
                     className="rounded-xl border border-slate-300 px-3 py-2"
                   />
@@ -358,15 +385,8 @@ export function CaseDetailPage() {
                 <Button
                   variant="danger"
                   data-testid="close-case"
-                  onClick={() =>
-                    mutate(() =>
-                      closeCase(id, {
-                        closure_reason: closureReason,
-                        improvement_status: improvement,
-                        outcome_summary: outcomeSummary.trim() || undefined,
-                      }),
-                    )
-                  }
+                  disabled={!closureReason || action.isPending}
+                  onClick={() => { setError(null); setConfirmClose(true); }}
                 >
                   إغلاق الملف
                 </Button>
@@ -387,8 +407,14 @@ export function CaseDetailPage() {
               </label>
               <Button
                 data-testid="reopen-case"
-                disabled={reopenReason.trim().length === 0}
-                onClick={() => mutate(() => reopenCase(id, reopenReason))}
+                disabled={action.isPending || reopenReason.trim().length === 0}
+                onClick={() => mutate(async () => {
+                  await reopenCase(id, reopenReason);
+                  setReopenReason("");
+                  setClosureReason("");
+                  setImprovement("NOT_ASSESSED");
+                  setOutcomeSummary("");
+                })}
               >
                 إعادة فتح الملف
               </Button>
@@ -398,7 +424,7 @@ export function CaseDetailPage() {
       )}
 
       {tab === "sessions" && (
-        <div className="space-y-4" data-testid="case-sessions">
+        <div className="space-y-4" role="tabpanel" id="case-panel-sessions" aria-labelledby="case-tab-sessions" tabIndex={0} data-testid="case-sessions">
           {canManage && (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="flex items-start gap-3 border-b border-teal-100 bg-gradient-to-l from-teal-50 to-white p-4 sm:p-5">
@@ -443,7 +469,7 @@ export function CaseDetailPage() {
               </div>
               <Button
                 data-testid="save-session"
-                disabled={sessionSummary.trim().length === 0}
+                disabled={action.isPending || sessionSummary.trim().length === 0}
                 onClick={() =>
                   mutate(async () => {
                     await addSession(id, {
@@ -466,6 +492,8 @@ export function CaseDetailPage() {
 
           {sessions.isPending ? (
             <Spinner />
+          ) : sessions.isError ? (
+            <ErrorState error={sessions.error} />
           ) : (sessions.data ?? []).length === 0 ? (
             <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-600 shadow-sm">
               لا توجد جلسات مسجلة.
@@ -491,6 +519,13 @@ export function CaseDetailPage() {
                   {session.status === "VOIDED" && (
                     <p className="mt-3 rounded-lg bg-red-50 p-2 text-sm font-bold text-red-700">ملغاة — {session.void_reason}</p>
                   )}
+                  {canManage && session.status !== "VOIDED" && (
+                    <Button variant="ghost" size="sm" className="mt-2" disabled={action.isPending} onClick={() => {
+                      setError(null);
+                      setVoidReason("");
+                      setSessionToVoid(session.id);
+                    }}>إلغاء الجلسة</Button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -499,7 +534,7 @@ export function CaseDetailPage() {
       )}
 
       {tab === "plan" && (
-        <div className="space-y-3" data-testid="case-plan">
+        <div className="space-y-3" role="tabpanel" id="case-panel-plan" aria-labelledby="case-tab-plan" tabIndex={0} data-testid="case-plan">
           {canManage && !activePlan && (
             <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-violet-100 bg-gradient-to-l from-violet-50 to-white p-4 shadow-sm sm:p-5">
               <span className="grid size-10 shrink-0 place-items-center self-start rounded-xl bg-violet-100 text-violet-700"><ClipboardList aria-hidden size={18} /></span>
@@ -515,7 +550,7 @@ export function CaseDetailPage() {
               </label>
               <Button
                 data-testid="create-plan"
-                disabled={planTitle.trim().length === 0}
+                disabled={action.isPending || planTitle.trim().length === 0}
                 onClick={() =>
                   mutate(async () => {
                     await createPlan(id, {
@@ -534,6 +569,8 @@ export function CaseDetailPage() {
 
           {plans.isPending ? (
             <Spinner />
+          ) : plans.isError ? (
+            <ErrorState error={plans.error} />
           ) : (plans.data ?? []).length === 0 ? (
             <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-600 shadow-sm">
               لا توجد خطة متابعة بعد.
@@ -568,6 +605,7 @@ export function CaseDetailPage() {
                           <button
                             type="button"
                             data-testid={`complete-goal-${goal.id}`}
+                            disabled={action.isPending}
                             className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
                             onClick={() =>
                               mutate(
@@ -603,6 +641,7 @@ export function CaseDetailPage() {
                           <button
                             type="button"
                             data-testid={`complete-activity-${activity.id}`}
+                            disabled={action.isPending}
                             className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
                             onClick={() =>
                               mutate(
@@ -624,6 +663,13 @@ export function CaseDetailPage() {
                 </div>
                 </div>
 
+                {canManage && plan.status === "DRAFT" && !activePlan && (
+                  <div className="border-t border-slate-100 p-4 sm:p-5">
+                    <Button disabled={action.isPending} onClick={() =>
+                      mutate(() => changePlanStatus(plan.id, "ACTIVE"), "case-plans")
+                    }>تفعيل الخطة</Button>
+                  </div>
+                )}
                 {canManage && plan.status === "ACTIVE" && (
                   <div className="space-y-4 border-t border-slate-100 bg-slate-50/40 p-4 sm:p-5">
                     <div className="flex flex-wrap items-end gap-3">
@@ -671,7 +717,7 @@ export function CaseDetailPage() {
                       </label>
                       <Button
                         data-testid="add-goal"
-                        disabled={goalTitle.trim().length === 0 || !hasValidGoalNumbers}
+                        disabled={action.isPending || goalTitle.trim().length === 0 || !hasValidGoalNumbers}
                         onClick={() =>
                           mutate(async () => {
                             await addGoal(plan.id, {
@@ -727,7 +773,7 @@ export function CaseDetailPage() {
                       </label>
                       <Button
                         data-testid="add-activity"
-                        disabled={activityTitle.trim().length === 0}
+                        disabled={action.isPending || activityTitle.trim().length === 0}
                         onClick={() =>
                           mutate(async () => {
                             await addActivity(plan.id, {
@@ -744,6 +790,7 @@ export function CaseDetailPage() {
                       </Button>
                       <Button
                         data-testid={`complete-plan-${plan.id}`}
+                        disabled={action.isPending}
                         onClick={() =>
                           mutate(
                             () => changePlanStatus(plan.id, "COMPLETED"),
@@ -764,11 +811,12 @@ export function CaseDetailPage() {
       )}
 
       {tab === "requests" && (
-        <div className="space-y-4" data-testid="case-requests">
+        <div className="space-y-4" role="tabpanel" id="case-panel-requests" aria-labelledby="case-tab-requests" tabIndex={0} data-testid="case-requests">
           {canManage && (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="flex items-start gap-3 border-b border-amber-100 bg-gradient-to-l from-amber-50 to-white p-4 sm:p-5"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700"><UserRound aria-hidden size={18} /></span><div><h2 className="font-black text-slate-900">طلب متابعة من {roleLabel("TEACHER", schoolType)}</h2><p className="mt-1 text-xs leading-5 text-slate-500">أرسل سؤالًا محددًا مع موعد رد واضح؛ لا تظهر تفاصيل ملف الحالة لصاحب الطلب.</p></div></div>
               <div className="grid gap-3 p-4 sm:p-5 lg:grid-cols-2">
+              {teachers.isError && <div className="lg:col-span-2"><ErrorState error={teachers.error} /></div>}
               {(teachers.data ?? []).length > 8 && (
                 <label className="relative flex flex-col gap-1 text-sm font-bold text-slate-700 lg:col-span-2">
                   البحث عن {roleLabel("TEACHER", schoolType)}
@@ -829,7 +877,7 @@ export function CaseDetailPage() {
               <Button
                 className="self-end"
                 data-testid="send-request"
-                disabled={teacherId === "" || question.trim().length === 0}
+                disabled={action.isPending || !teacherOptions.some((teacher) => teacher.membership_id === Number(teacherId)) || question.trim().length === 0}
                 onClick={() =>
                   mutate(async () => {
                     await requestTeacherFollowUp(id, {
@@ -851,6 +899,8 @@ export function CaseDetailPage() {
 
           {requests.isPending ? (
             <Spinner />
+          ) : requests.isError ? (
+            <ErrorState error={requests.error} />
           ) : (requests.data ?? []).length === 0 ? (
             <p className="rounded-xl border border-slate-200 bg-white p-6 text-slate-600 shadow-sm">
               لا توجد طلبات متابعة.
@@ -881,15 +931,19 @@ export function CaseDetailPage() {
       )}
 
       {tab === "family" && (
-        <PublicationEditor key={id} caseContext={{ id, student_id: data.student_id, student_name: data.student_name }}
-          counselorOnly={!(me.data?.roles.some((role) => ["SCHOOL_MANAGER", "VICE_PRINCIPAL"].includes(role)) ?? false)}
-          canPublish={data.can_manage} />
+        <div role="tabpanel" id="case-panel-family" aria-labelledby="case-tab-family" tabIndex={0}>
+          <PublicationEditor key={id} caseContext={{ id, student_id: data.student_id, student_name: data.student_name }}
+            counselorOnly={!(me.data?.roles.some((role) => ["SCHOOL_MANAGER", "VICE_PRINCIPAL"].includes(role)) ?? false)}
+            canPublish={data.can_manage} />
+        </div>
       )}
 
       {tab === "timeline" && (
-        <div data-testid="case-timeline">
+        <div role="tabpanel" id="case-panel-timeline" aria-labelledby="case-tab-timeline" tabIndex={0} data-testid="case-timeline">
           {timeline.isPending ? (
             <Spinner />
+          ) : timeline.isError ? (
+            <ErrorState error={timeline.error} />
           ) : (
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 p-4"><div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-slate-900 text-teal-200"><Waypoints aria-hidden size={18} /></span><div><h2 className="font-black text-slate-900">السجل الزمني للحالة</h2><p className="mt-0.5 text-xs text-slate-500">ترتيب موثّق لأحدث الإجراءات والقرارات.</p></div></div><span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-slate-600 ring-1 ring-slate-200">{(timeline.data ?? []).length} حدثًا</span></div>
@@ -908,6 +962,84 @@ export function CaseDetailPage() {
             </section>
           )}
         </div>
+      )}
+      {confirmClose && (
+        <Modal title="تأكيد إغلاق ملف المتابعة" description="سيتم إنهاء الخطط النشطة وإلغاء الإجراءات وطلبات الرد المعلقة. سيبقى السجل محفوظًا." onClose={() => {
+          if (!action.isPending) { setError(null); setConfirmClose(false); }
+        }}>
+          <p className="text-sm font-bold text-slate-800">سبب الإغلاق المحدد «{CLOSURE_REASONS[closureReason]}»</p>
+          {error != null && <ErrorState error={error} />}
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" data-dialog-initial-focus disabled={action.isPending} onClick={() => { setError(null); setConfirmClose(false); }}>العودة للملف</Button>
+            <Button variant="danger" data-testid="confirm-close-case" loading={action.isPending} onClick={() => mutate(async () => {
+              await closeCase(id, {
+                closure_reason: closureReason,
+                improvement_status: improvement,
+                outcome_summary: outcomeSummary.trim() || undefined,
+              });
+              setConfirmClose(false);
+            }, "case-plans", "case-requests")}>تأكيد الإغلاق</Button>
+          </div>
+        </Modal>
+      )}
+      {sessionToVoid !== null && (
+        <Modal title="إلغاء الجلسة" description="سيبقى سجل الجلسة وسبب الإلغاء محفوظين في الملف." onClose={() => {
+          if (!action.isPending) { setError(null); setSessionToVoid(null); }
+        }}>
+          <form className="space-y-4" onSubmit={(event) => {
+            event.preventDefault();
+            if (!voidReason.trim()) return;
+            mutate(async () => {
+              await voidSession(sessionToVoid, voidReason.trim());
+              setSessionToVoid(null);
+            }, "case-sessions");
+          }}>
+            <label className="flex flex-col gap-2 text-sm font-bold text-slate-700">
+              سبب إلغاء الجلسة
+              <textarea data-dialog-initial-focus required maxLength={300} rows={3} value={voidReason} onChange={(event) => setVoidReason(event.target.value)} className="rounded-xl border border-slate-300 px-3 py-2" />
+            </label>
+            {error != null && <ErrorState error={error} />}
+            <div className="flex justify-end">
+              <Button type="submit" variant="danger" disabled={!voidReason.trim()} loading={action.isPending}>تأكيد إلغاء الجلسة</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {showAssignment && (
+        <Modal title={`تغيير ${roleLabel("COUNSELOR", schoolType)} المسؤول`} description="تنتقل صلاحية متابعة الملف إلى الحساب المختار، ويُسجّل التغيير في الخط الزمني." onClose={() => {
+          if (!action.isPending) { setError(null); setShowAssignment(false); }
+        }}>
+          {counselors.isPending ? <Spinner label="جارٍ تحميل فريق الإرشاد" /> : counselors.isError ? (
+            <div className="space-y-3">
+              <ErrorState error={counselors.error} />
+              <Button variant="secondary" onClick={() => void counselors.refetch()}>إعادة تحميل القائمة</Button>
+            </div>
+          ) : replacementOptions.length === 0 ? (
+            <p className="text-sm text-slate-700">لا يوجد حساب إرشادي آخر نشط في المدرسة.</p>
+          ) : (
+            <form className="space-y-4" onSubmit={(event) => {
+              event.preventDefault();
+              if (!replacementOptions.some(({ id }) => id === Number(nextCounselor))) return;
+              mutate(async () => {
+                await reassignCase(id, Number(nextCounselor));
+                setShowAssignment(false);
+                void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "referral-detail", data.referral.id) });
+              });
+            }}>
+              <label className="flex flex-col gap-2 text-sm font-bold text-slate-700">
+                الحساب الإرشادي الجديد
+                <select autoFocus data-dialog-initial-focus required value={nextCounselor} onChange={(event) => setNextCounselor(event.target.value)} className="min-h-11 rounded-xl border border-slate-300 px-3">
+                  <option value="">اختر حسابًا</option>
+                  {replacementOptions.map((counselor) => <option key={counselor.id} value={counselor.id}>{counselor.name}</option>)}
+                </select>
+              </label>
+              {error != null && <ErrorState error={error} />}
+              <div className="flex justify-end">
+                <Button type="submit" disabled={!nextCounselor} loading={action.isPending}>حفظ تغيير المسؤول</Button>
+              </div>
+            </form>
+          )}
+        </Modal>
       )}
     </div>
   );

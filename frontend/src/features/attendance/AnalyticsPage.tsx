@@ -22,14 +22,10 @@ import {
 import { sectionLabel } from "@/features/attendance/sectionLabel";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import type { SchoolType } from "@/types/auth";
+import { localIsoDate } from "@/utils/dates";
 import { studentCountLabel, studentPluralLabel } from "@/utils/roles";
 
 const analyticsPollInterval = adaptivePollingInterval(POLLING.attendanceAnalytics);
-
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 const STATUS_BADGE: Record<string, string> = {
   ABSENT: "غائب",
@@ -44,19 +40,25 @@ type Tab = "period" | "multi" | "daily";
 
 /** صفحة «الغياب والحضور» (م8) — الحالة كلها من الخادم؛ الواجهة اختيار وعرض فقط. */
 export function AnalyticsPage() {
-  const [searchParams] = useSearchParams();
   const me = useMe();
+  const [searchParams] = useSearchParams();
+  return <AnalyticsWorkspace key={`${me.data?.active_school?.id}:${searchParams.toString()}`} me={me} />;
+}
+
+function AnalyticsWorkspace({ me }: { me: ReturnType<typeof useMe> }) {
+  const [searchParams] = useSearchParams();
   const activeSchoolId = me.data?.active_school?.id ?? 0;
   const schoolType = me.data?.active_school?.school_type ?? "BOYS";
   const [tab, setTab] = useState<Tab>(searchParams.get("tab") === "daily" ? "daily" : "period");
-  const [date, setDate] = useState(todayIso());
-  const isToday = date === todayIso();
+  const linkedDate = searchParams.get("date");
+  const [date, setDate] = useState(linkedDate && /^\d{4}-\d{2}-\d{2}$/.test(linkedDate) ? linkedDate : localIsoDate());
+  const isToday = date === localIsoDate();
 
   // ‏daily يوفر قائمة حصص اليوم (من سياق اليوم التاريخي) لمحددات التبويبات
   const dailyQuery = useQuery({
     queryKey: schoolScopedKey(activeSchoolId, "attendance", "analytics", "daily", date),
     queryFn: ({ signal }) => getDailyAnalytics({ date }, signal),
-    enabled: activeSchoolId > 0,
+    enabled: activeSchoolId > 0 && Boolean(date),
     refetchInterval: isToday ? analyticsPollInterval : false,
     refetchIntervalInBackground: false,
   });
@@ -105,10 +107,12 @@ export function AnalyticsPage() {
         </div>
       </section>
 
-      {dailyQuery.isPending && <Spinner label="جارٍ تحميل جدول اليوم..." />}
+      {!date && <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">اختر تاريخًا لعرض سجلات الحضور.</p>}
+      {date && dailyQuery.isPending && <Spinner label="جارٍ تحميل جدول اليوم..." />}
       {dailyQuery.isError && (
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <ErrorState error={dailyQuery.error} />
+          <Button variant="secondary" className="mt-3" disabled={dailyQuery.isFetching} onClick={() => void dailyQuery.refetch()}>إعادة تحميل الحضور</Button>
         </section>
       )}
       {dailyQuery.isSuccess && !dailyQuery.data.is_school_day && tab !== "daily" && (

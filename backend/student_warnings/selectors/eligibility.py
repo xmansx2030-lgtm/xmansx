@@ -200,9 +200,10 @@ def eligibility_dashboard(
     rule_type: str | None = None,
     grade_id: int | None = None,
     section_id: int | None = None,
+    student_id: int | None = None,
     status_filter: str = "due",
     page: int = 1,
-    page_size: int = 25,
+    page_size: int | None = 25,
 ) -> dict:
     """قائمة «يحتاج متابعة» — المقاييس أولًا ثم بيانات المرشحين فقط.
 
@@ -215,7 +216,8 @@ def eligibility_dashboard(
 
     values_by_type = {
         current_type: metric_for_students(
-            school=school, year=year, rule_type=current_type
+            school=school, year=year, rule_type=current_type,
+            student_ids=[student_id] if student_id is not None else None,
         )
         for current_type in types
         if current_type in rules
@@ -227,8 +229,14 @@ def eligibility_dashboard(
         return {
             "academic_year": {"id": year.id, "name": year.name},
             "summary": {t: {"due_students": 0, "issued_students": 0} for t in types},
-            "results": [], "count": 0, "page": max(page, 1),
-            "page_size": page_size if page_size in (25, 50, 100) else 25,
+            "results": [],
+            "count": 0,
+            "page": max(page, 1),
+            "page_size": 0
+            if page_size is None
+            else page_size
+            if page_size in (25, 50, 100)
+            else 25,
         }
 
     # القيد الفعال يحدد الصف/الفصل ويستبعد غير المنتظمين — والفلاتر تطبق هنا
@@ -266,13 +274,14 @@ def eligibility_dashboard(
             state = _levels_state(
                 value=value, thresholds=config["levels"], issued_levels=issued_for
             )
-            if state["highest_reached_level"] is None:
+            if state["highest_reached_level"] is None and not issued_for:
                 continue
-            if state["highest_due_level"] is not None:
+            has_due = config["is_enabled"] and state["highest_due_level"] is not None
+            if has_due:
                 summary[current_type]["due_students"] += 1
             if issued_for:
                 summary[current_type]["issued_students"] += 1
-            if status_filter == "due" and state["highest_due_level"] is None:
+            if status_filter == "due" and not has_due:
                 continue
             if status_filter == "issued" and not issued_for:
                 continue
@@ -288,7 +297,7 @@ def eligibility_dashboard(
                     "is_enabled": config["is_enabled"],
                     "current_value": value,
                     "highest_reached_level": state["highest_reached_level"],
-                    "highest_due_level": state["highest_due_level"],
+                    "highest_due_level": state["highest_due_level"] if has_due else None,
                     "issued_levels": sorted(issued_for),
                     "issued_warnings": warning_rows,
                     "levels": state["levels"],
@@ -305,16 +314,47 @@ def eligibility_dashboard(
 
     total = len(rows)
     page = max(page, 1)
-    page_size = page_size if page_size in (25, 50, 100) else 25
-    start = (page - 1) * page_size
+    if page_size is None:
+        page_size = total
+    else:
+        page_size = page_size if page_size in (25, 50, 100) else 25
+        start = (page - 1) * page_size
+        rows = rows[start : start + page_size]
     return {
         "academic_year": {"id": year.id, "name": year.name},
         "summary": summary,
-        "results": rows[start : start + page_size],
+        "results": rows,
         "count": total,
         "page": page,
         "page_size": page_size,
     }
+
+
+def warning_eligibility_url(student_id: int, warning_type: str) -> str:
+    return f"/warnings?student={student_id}&warning_type={warning_type}"
+
+
+def due_absence_warning_levels(
+    *, school, student_id: int
+) -> tuple[int | None, int, dict[str, int]]:
+    """The levels and thresholds that the student can issue from the warnings dashboard."""
+    try:
+        result = eligibility_dashboard(
+            school=school, student_id=student_id,
+            rule_type=WarningRuleType.UNEXCUSED_FULL_DAY_ABSENCE,
+        )
+    except ApiError as error:
+        if error.code != "ACTIVE_ACADEMIC_YEAR_REQUIRED":
+            raise
+        return None, 0, {}
+    year_id = result["academic_year"]["id"]
+    if not result["results"]:
+        return year_id, 0, {}
+    row = result["results"][0]
+    thresholds = {
+        level: state["threshold"] for level, state in row["levels"].items() if state["state"] == DUE
+    }
+    return year_id, row["current_value"], thresholds
 
 
 def get_warning_current_metric(*, warning: StudentWarning) -> int:

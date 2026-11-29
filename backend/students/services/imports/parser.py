@@ -42,6 +42,14 @@ class SheetLayout:
     detected_rows: int
 
 
+@dataclass(frozen=True)
+class ParsedRow:
+    number: int
+    values: tuple
+    source_row: int
+    source_sheet: str
+
+
 def _clean_label(value) -> str:
     text = str(value or "").strip().strip(":：").strip()
     text = (
@@ -168,6 +176,7 @@ def analyze_import(file_obj) -> dict:
     workbook = load_workbook(file_obj, read_only=True, data_only=True)
     try:
         layouts = _official_layouts(workbook)
+        workbook_sheet_count = len(workbook.worksheets)
         if layouts:
             first = layouts[0]
             headers = list(first.headers)
@@ -181,8 +190,11 @@ def analyze_import(file_obj) -> dict:
                 "headers": headers,
                 "import_format": NOOR_OFFICIAL_FORMAT,
                 "source_sheet_count": len(layouts),
+                "source_sheet_names": [layout.sheet_name for layout in layouts],
+                "workbook_sheet_count": workbook_sheet_count,
                 "detected_rows": sum(layout.detected_rows for layout in layouts),
             }
+        active_sheet_name = workbook.active.title
     finally:
         workbook.close()
         file_obj.seek(0)
@@ -195,6 +207,8 @@ def analyze_import(file_obj) -> dict:
         "headers": headers,
         "import_format": "TABULAR",
         "source_sheet_count": 1,
+        "source_sheet_names": [active_sheet_name],
+        "workbook_sheet_count": workbook_sheet_count,
         "detected_rows": 0,
     }
 
@@ -203,7 +217,7 @@ def _headers_signature(headers: list[str]) -> tuple[str, ...]:
     return tuple(_clean_label(header) for header in headers)
 
 
-def _read_official_noor_rows(file_obj) -> list[tuple[int, tuple]]:
+def _read_official_noor_rows(file_obj) -> list[ParsedRow]:
     workbook = load_workbook(file_obj, read_only=True, data_only=True)
     try:
         layouts = _official_layouts(workbook)
@@ -212,7 +226,7 @@ def _read_official_noor_rows(file_obj) -> list[tuple[int, tuple]]:
 
         first = layouts[0]
         expected_signature = _headers_signature(first.headers)
-        rows: list[tuple[int, tuple]] = []
+        rows: list[ParsedRow] = []
         display_row = first.header_row + 1
 
         for layout in layouts:
@@ -230,10 +244,11 @@ def _read_official_noor_rows(file_obj) -> list[tuple[int, tuple]]:
             department_index = suggested.get("department")
             base_width = len(layout.headers)
 
-            for source_values in sheet.iter_rows(
-                min_row=layout.header_row + 1,
-                max_col=MAX_IMPORT_COLUMNS,
-                values_only=True,
+            for source_row, source_values in enumerate(
+                sheet.iter_rows(
+                    min_row=layout.header_row + 1, max_col=MAX_IMPORT_COLUMNS, values_only=True
+                ),
+                start=layout.header_row + 1,
             ):
                 if not _is_student_row(source_values, suggested):
                     continue
@@ -256,7 +271,7 @@ def _read_official_noor_rows(file_obj) -> list[tuple[int, tuple]]:
                     values.append(layout.grade)
                 if department_index is None:
                     values.append(layout.department)
-                rows.append((display_row, tuple(values)))
+                rows.append(ParsedRow(display_row, tuple(values), source_row, layout.sheet_name))
                 display_row += 1
 
                 if len(rows) > settings.STUDENT_IMPORT_MAX_ROWS:
@@ -277,7 +292,11 @@ def read_rows(
     *,
     start_row: int = 2,
     import_format: str = "TABULAR",
-) -> list[tuple[int, tuple]]:
+    source_sheet: str = "",
+) -> list[ParsedRow]:
     if import_format == NOOR_OFFICIAL_FORMAT:
         return _read_official_noor_rows(file_obj)
-    return read_tabular_rows(file_obj, start_row=start_row)
+    return [
+        ParsedRow(number, values, number, source_sheet)
+        for number, values in read_tabular_rows(file_obj, start_row=start_row)
+    ]

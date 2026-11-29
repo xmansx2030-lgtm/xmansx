@@ -122,7 +122,7 @@ def attention_items(*, school) -> list[dict]:
                 reason_code="TEACHER_RESPONSE_OVERDUE",
                 text=f"طلب متابعة معلم تجاوز موعده — {row.case.student.full_name}",
                 priority=PRIORITY_HIGH,
-                target_url=f"/counselor/cases/{row.case_id}",
+                target_url=f"/counselor/cases/{row.case_id}?tab=requests",
                 occurred_at=row.created_at.isoformat(),
             )
         )

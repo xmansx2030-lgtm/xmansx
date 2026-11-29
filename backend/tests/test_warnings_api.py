@@ -1,6 +1,10 @@
 """اختبارات واجهات الإنذارات (م11) — الأدوار، العزل، منع mass assignment، الإلغاء."""
 
+from datetime import timedelta
+from io import BytesIO
+
 import pytest
+from openpyxl import load_workbook
 
 from student_warnings.models import (
     StudentWarning,
@@ -8,7 +12,7 @@ from student_warnings.models import (
     WarningRuleType,
     WarningStatus,
 )
-from tests.excuse_env import build_env
+from tests.excuse_env import DAY, approve, build_env, excuse_for
 from tests.test_warnings import ABSENCE, absence_days, issue, set_rules
 
 
@@ -80,6 +84,27 @@ def test_rules_patch_validation_errors(role_client, env):  # noqa: F811
 
 
 # ---------- الاستحقاق والإصدار ----------
+
+
+@pytest.mark.django_db
+def test_attention_link_filters_warning_eligibility_to_the_target_student(role_client, env):
+    first, second = env["students"][:2]
+    set_rules(env, ABSENCE, 3, 5, 10)
+    absence_days(env, first, 3)
+    absence_days(env, second, 3)
+    vice = login(role_client, env, ["VICE_PRINCIPAL"])
+
+    attention = vice.get("/api/v1/dashboard/attention/")
+    assert attention.status_code == 200
+    item = next(
+        item for item in attention.json()["items"]
+        if item["kind"] == "WARNING_DUE" and item["entity_id"] == first.id
+    )
+    path = f"/warnings?student={first.id}&warning_type={ABSENCE}"
+    assert item["target_url"] == path
+    response = vice.get(f"{ELIGIBILITY_URL}?{path.split('?', 1)[1]}")
+    assert response.status_code == 200
+    assert [row["student_id"] for row in response.json()["results"]] == [first.id]
 
 
 @pytest.mark.django_db
@@ -297,3 +322,127 @@ def test_warning_list_filters_and_no_national_id(role_client, env):  # noqa: F81
     assert manager.get(
         f"{WARNINGS_URL}?warning_type={WarningRuleType.MORNING_LATE_OCCURRENCES}"
     ).json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_warning_history_export_uses_the_same_filters_and_includes_every_page(role_client, env):
+    student = env["students"][0]
+    absence_days(env, student, 3)
+    active = issue(env, student, ABSENCE, WarningLevel.LEVEL_1)
+    original = {
+        "school": env["school"], "student": student, "academic_year": env["year"],
+        "warning_type": ABSENCE, "level": WarningLevel.LEVEL_1, "status": WarningStatus.VOIDED,
+        "threshold_at_issue": 3, "metric_value_at_issue": 3, "issued_by_membership": env["vice"],
+        "student_name_snapshot": "اسم الطالب وقت الإصدار", "grade_name_snapshot": "الصف السابق",
+        "notes": '=HYPERLINK("about:blank")', "void_reason": "إلغاء تجريبي",
+        "issued_at": active.issued_at, "voided_at": active.issued_at,
+    }
+    history = StudentWarning.objects.bulk_create([StudentWarning(**original) for _ in range(28)])
+    manager = login(role_client, env, ["SCHOOL_MANAGER"])
+    vice = login(role_client, env, ["VICE_PRINCIPAL"])
+    counselor = login(role_client, env, ["COUNSELOR"])
+    foreign, _, _ = role_client(["SCHOOL_MANAGER"])
+    filters = f"?status=VOIDED&warning_type={ABSENCE}&academic_year={env['year'].id}&page=2"
+
+    listing = manager.get(f"{WARNINGS_URL}{filters}").json()
+    assert listing["count"] == 28
+    assert [row["id"] for row in listing["results"]] == [row.id for row in history[2::-1]]
+    url = f"{WARNINGS_URL}export.xlsx{filters}"
+    response = manager.get(url)
+    assert response.status_code == 200
+    assert response["Content-Disposition"] == 'attachment; filename="student-warnings.xlsx"'
+    assert "no-store" in response["Cache-Control"]
+    workbook = load_workbook(BytesIO(response.content), read_only=False)
+    sheet = workbook.active
+    rows = list(sheet.iter_rows(min_row=4, values_only=True))
+    assert sheet.sheet_view.rightToLeft
+    assert [row[0] for row in rows] == [row.id for row in reversed(history)]
+    assert rows[0][1:3] == ("اسم الطالب وقت الإصدار", "الصف السابق")
+    assert rows[0][7:11] == ("ملغى", 3, 3, "أيام")
+    assert rows[0][-1] == "إلغاء تجريبي"
+    assert sheet["N4"].data_type == "s"
+    assert "الهوية" not in "".join(cell.value for cell in sheet[3])
+    assert vice.get(url).status_code == 200
+    assert counselor.get(url).status_code == counselor.get(WARNINGS_URL).status_code == 403
+    assert manager.get(f"{WARNINGS_URL}export.xlsx?student=invalid").status_code == 400
+    scoped = foreign.get(f"{WARNINGS_URL}export.xlsx?student={student.id}")
+    assert scoped.status_code == 200
+    assert list(load_workbook(BytesIO(scoped.content)).active.values)[-1][0] == "رقم الإنذار"
+
+
+@pytest.mark.django_db
+def test_warning_list_tracks_excuse_review_with_original_threshold_and_exposes_pdf(
+    role_client, env
+):
+    from documents.models import DocumentStatus, DocumentType, GeneratedDocument
+
+    student = env["students"][0]
+    absence_days(env, student, 4)
+    warning = issue(env, student, ABSENCE, WarningLevel.LEVEL_1)
+    document = GeneratedDocument.objects.create(
+        school=env["school"],
+        student=student,
+        warning=warning,
+        document_type=DocumentType.WARNING_LEVEL_1,
+        template_key="warning_level_1",
+        template_version="1",
+        generated_by_membership=env["vice"],
+        status=DocumentStatus.READY,
+        file="generated/test-warning.pdf",
+    )
+    manager = login(role_client, env, ["SCHOOL_MANAGER"])
+    counselor = login(role_client, env, ["COUNSELOR"])
+    url = f"{WARNINGS_URL}?student={student.id}"
+    pending = excuse_for(env, student, [{"attendance_date": DAY}])
+    assert manager.get(url).json()["results"][0]["document_id"] == document.id
+    assert counselor.get(url).json()["results"][0]["document_id"] is None
+
+    approve(env, pending)
+    assert manager.get(url).json()["results"][0]["status"] == WarningStatus.ISSUED
+
+    second = excuse_for(env, student, [{"attendance_date": DAY + timedelta(days=1)}])
+    approve(env, second)
+    response = manager.get(url).json()
+    row = response["results"][0]
+    assert row["id"] == warning.id and row["status"] == WarningStatus.VOIDED
+    assert row["metric_value_at_issue"] == 4 and row["threshold_at_issue"] == 3
+    assert row["document_id"] is None and response["issued_counts"] == {}
+    assert row["void_reason"] and row["voided_at"]
+    assert manager.get(f"/api/v1/documents/{document.id}/download/").status_code == 409
+
+    cancellation = manager.post(
+        f"/api/v1/excuses/{second.id}/cancel/",
+        {"reason": "خطأ في الاعتماد"},
+        content_type="application/json",
+    )
+    assert cancellation.status_code == 200
+    target = f"/warnings?student={student.id}&warning_type={ABSENCE}"
+    assert cancellation.json()["restored_warning"] == {
+        "level": "LEVEL_1", "threshold": 3, "current_value": 3, "target_url": target,
+    }
+    assert manager.get(url).json()["results"][0]["status"] == WarningStatus.VOIDED
+    assert (
+        manager.get(f"{ELIGIBILITY_URL}?student={student.id}&warning_type={ABSENCE}").json()[
+            "results"
+        ][0]["current_value"]
+        == 3
+    )
+
+    def warning_attention():
+        response = manager.get("/api/v1/dashboard/attention/")
+        assert response.status_code == 200
+        return [item for item in response.json()["items"] if item["target_url"] == target]
+
+    alert, = warning_attention()
+    assert alert["reason_code"] == "WARNING_RESTORED_AFTER_EXCUSE_CANCELLATION"
+    assert "بعد إلغاء العذر" in alert["display_text"]
+    reissued = issue(env, student, ABSENCE, WarningLevel.LEVEL_1)
+    assert warning_attention() == []
+
+    voided = manager.post(
+        f"{WARNINGS_URL}{reissued.id}/void/",
+        {"reason": "إلغاء إداري"},
+        content_type="application/json",
+    )
+    assert voided.status_code == 200
+    assert warning_attention()[0]["reason_code"] == "WARNING_THRESHOLD_REACHED"

@@ -53,6 +53,28 @@ export function PageHeader({
   testId,
 }: PageHeaderProps) {
   const colors = toneClasses[tone];
+  if (tone === "teacher") {
+    return (
+      <header className="teacher-heading" data-testid={testId}>
+        <div className="teacher-heading-main">
+          <div className="flex min-w-0 items-start gap-3 sm:gap-4">
+            <span className="teacher-heading-icon"><Icon aria-hidden size={23} /></span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs font-bold text-teal-800">{eyebrow}</p>
+                {badge && <span className="teacher-status">{badge}</span>}
+              </div>
+              <h1 className="mt-1 break-words text-2xl font-bold leading-snug sm:text-3xl">{title}</h1>
+              {description && <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{description}</p>}
+              {meta && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">{meta}</div>}
+            </div>
+          </div>
+          {actions && <div className="teacher-heading-actions">{actions}</div>}
+        </div>
+        {children && <div className="teacher-heading-details">{children}</div>}
+      </header>
+    );
+  }
   return (
     <header
       className={`relative isolate overflow-hidden rounded-[1.35rem] border border-white/10 bg-gradient-to-l ${colors.shell} px-4 py-5 text-white shadow-[0_16px_38px_-24px_rgba(7,27,25,.5)] sm:px-7 sm:py-7`}

@@ -12,6 +12,7 @@ from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
 from parents.contact_security import blocked_student_ids
+from parents.routing import absence_sms_mobiles
 from school_sms.models import AbsenceSmsNotice, AbsenceSmsStatus, SchoolSmsIntegration
 from school_sms.security import encrypt_secret, recipient_hash
 from schools.models import SchoolSettings
@@ -120,12 +121,14 @@ def absence_preview(*, school, attendance_date: date, page: int = 1) -> dict:
     require_feature(school, "ABSENCE_SMS")
     integration = SchoolSmsIntegration.objects.filter(school=school).first()
     rows = list(candidate_absences(school=school, attendance_date=attendance_date))
-    blocked_ids = blocked_student_ids(school=school, students=[row.student for row in rows])
+    mobiles = absence_sms_mobiles(school_id=school.id, students=[row.student for row in rows])
+    blocked_ids = blocked_student_ids(school=school, mobiles=mobiles)
     candidate_ids = [row.student_id for row in rows]
     ready_ids = [
         row.student_id
-        for row in eligible_absences(school=school, attendance_date=attendance_date)
-        if recipient_issue(row.student.guardian_mobile) is None
+        for row in rows
+        if row.submitted_periods > 0 and row.unexcused_absent_periods > 0
+        and recipient_issue(mobiles[row.student_id]) is None
         and row.student_id not in blocked_ids
     ]
     page = max(page, 1)
@@ -151,8 +154,8 @@ def absence_preview(*, school, attendance_date: date, page: int = 1) -> dict:
             reason = "NO_APPROVED_ATTENDANCE"
         elif row.unexcused_absent_periods == 0:
             reason = "EXCUSED_ABSENCE"
-        elif recipient_issue(row.student.guardian_mobile):
-            reason = recipient_issue(row.student.guardian_mobile)
+        elif recipient_issue(mobiles[row.student_id]):
+            reason = recipient_issue(mobiles[row.student_id])
         elif row.student_id in blocked_ids:
             reason = "RECIPIENT_SECURITY_REVIEW"
         else:
@@ -167,8 +170,8 @@ def absence_preview(*, school, attendance_date: date, page: int = 1) -> dict:
             "expected_periods": row.expected_periods,
             "required_periods": 1,  # Compatibility with clients loaded before this release.
             "eligibility_reason": reason,
-            "recipient_masked": mask_mobile(row.student.guardian_mobile)
-            if row.student.guardian_mobile else "",
+            "recipient_masked": mask_mobile(mobiles[row.student_id])
+            if mobiles[row.student_id] else "",
             "send_status": notice_states.get(row.student_id, (None, ""))[0],
             "send_error": notice_states.get(row.student_id, (None, ""))[1],
         }
@@ -187,10 +190,10 @@ def absence_preview(*, school, attendance_date: date, page: int = 1) -> dict:
                 "full_name": row.student.full_name,
                 "grade_name": row.section.grade.name,
                 "section_name": row.section.name,
-                "reason": recipient_issue(row.student.guardian_mobile),
+                "reason": recipient_issue(mobiles[row.student_id]),
             }
             for row in rows
-            if recipient_issue(row.student.guardian_mobile)
+            if recipient_issue(mobiles[row.student_id])
         ],
         "min_approved_periods": 1,  # Effective policy for older clients.
         "message_template": absence_message_template(school=school),
@@ -228,16 +231,17 @@ def queue_absence_sms(*, school, actor, attendance_date: date,
                 "SMS_ABSENCE_CHANGED", "تغيرت بيانات الغياب؛ حدّث المعاينة قبل الإرسال.",
                 status_code=409,
             )
-        if any(not row.student.guardian_mobile for row in summaries.values()):
-            raise ApiError("SMS_RECIPIENT_MISSING", "يوجد طالب بلا جوال ولي أمر؛ صحح رقمه أولًا.")
-        if any(recipient_issue(row.student.guardian_mobile) for row in summaries.values()):
+        mobiles = absence_sms_mobiles(
+            school_id=school.id, students=[row.student for row in summaries.values()]
+        )
+        if any(not mobile for mobile in mobiles.values()):
+            raise ApiError("SMS_RECIPIENT_MISSING", "يوجد طالب بلا مستلم للرسائل النصية.")
+        if any(recipient_issue(mobile) for mobile in mobiles.values()):
             raise ApiError("SMS_RECIPIENT_INVALID", "يوجد رقم جوال ولي أمر غير صحيح؛ صححه أولًا.")
         queued = []
         skipped = []
         blocked = []
-        blocked_ids = blocked_student_ids(
-            school=school, students=[row.student for row in summaries.values()]
-        )
+        blocked_ids = blocked_student_ids(school=school, mobiles=mobiles)
         for student_id in student_ids:
             row = summaries[student_id]
             if student_id in blocked_ids:
@@ -246,8 +250,8 @@ def queue_absence_sms(*, school, actor, attendance_date: date,
             defaults = {
                 "absence_status": row.absence_status,
                 "provider": integration.provider,
-                "recipient_masked": mask_mobile(row.student.guardian_mobile),
-                "recipient_hash": recipient_hash(row.student.guardian_mobile),
+                "recipient_masked": mask_mobile(mobiles[student_id]),
+                "recipient_hash": recipient_hash(mobiles[student_id]),
                 "requested_by": actor,
             }
             notice, created = AbsenceSmsNotice.objects.get_or_create(

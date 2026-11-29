@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { ApiError } from "@/api/client";
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
 import { Spinner } from "@/components/Spinner";
@@ -86,8 +87,15 @@ export function ReferralDetailCard({
     onChanged();
   };
 
-  const fail = (error: unknown) =>
+  const fail = async (error: unknown) => {
+    if (error instanceof ApiError && (error.code === "TIMEOUT" || error.code === "NETWORK_ERROR")) {
+      setActionError("تعذر تأكيد نتيجة الإجراء. راجع حالة الإحالة بعد تحديثها.");
+      await detail.refetch();
+      onChanged();
+      return;
+    }
     setActionError(error instanceof Error ? error.message : "تعذر تنفيذ الإجراء.");
+  };
 
   const assignMutation = useMutation({
     mutationFn: () => assignCounselor(referralId, Number(selectedCounselorId)),
@@ -146,14 +154,22 @@ export function ReferralDetailCard({
   // يبقى الـ Hook قبل حالات التحميل كي لا يتغير ترتيبه بين render وآخر.
   useEffect(() => {
     if (!detailId) return;
-    detailRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    detailRef.current?.scrollIntoView?.({ block: "start" });
     detailRef.current?.focus({ preventScroll: true });
   }, [detailId]);
 
   if (detail.isPending) return <Spinner />;
-  if (detail.isError) return <ErrorState error={detail.error} />;
+  if (detail.isError) return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <ErrorState error={detail.error} />
+      <Button variant="secondary" onClick={onClose}>إغلاق التفاصيل</Button>
+    </section>
+  );
   const referral = detail.data;
   const isOpen = referral.status !== "CLOSED" && referral.status !== "CANCELLED";
+  const canCreateCase = (isManager || isCounselor) && referral.status === "ACKNOWLEDGED" && !referral.counseling_case_id;
+  const canOpenCase = referral.can_open_counseling_case && Boolean(referral.counseling_case_id);
+  const reassignedCase = isCounselor && !canManage && Boolean(referral.counseling_case_id) && !canOpenCase;
   const snapshot = referral.snapshot_at_referral ?? {};
   const current = referral.current_metrics;
 
@@ -162,10 +178,10 @@ export function ReferralDetailCard({
       ref={detailRef}
       id="referral-details"
       tabIndex={-1}
-      className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+      className="teacher-panel teacher-referral-detail teacher-scroll-target space-y-4 p-4 sm:p-5"
       data-testid="referral-detail"
     >
-      <div className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
+      <div className="teacher-referral-detail-heading flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center">
         <div className="min-w-0">
           <h2 className="break-words text-lg font-bold">{referral.student.full_name}</h2>
           <p className="mt-1 break-words text-sm leading-7 text-slate-600">
@@ -181,13 +197,38 @@ export function ReferralDetailCard({
         </Button>
       </div>
 
+      {(referral.can_acknowledge || canCreateCase || canOpenCase || reassignedCase) && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4" aria-label="متابعة الإحالة">
+          <div className="min-w-0">
+            <h3 className="font-black text-slate-900">{referral.can_acknowledge ? "إحالة بانتظار الاستلام" : canCreateCase ? "تم استلام الإحالة" : "الإحالة مرتبطة بملف متابعة"}</h3>
+            {canCreateCase && <p className="mt-1 text-sm text-slate-600">افتح الملف لتوثيق الجلسات وخطة المتابعة.</p>}
+            {reassignedCase && <p className="mt-1 text-sm text-slate-600">أُسند ملف المتابعة إلى حساب إرشادي آخر.</p>}
+          </div>
+          {referral.can_acknowledge && (
+            <Button onClick={() => acknowledgeMutation.mutate()} loading={acknowledgeMutation.isPending} data-testid="acknowledge-referral">
+              تأكيد استلام الإحالة
+            </Button>
+          )}
+          {canCreateCase && (
+            <Button onClick={() => openCaseMutation.mutate()} loading={openCaseMutation.isPending} data-testid="create-counseling-case">
+              فتح ملف المتابعة
+            </Button>
+          )}
+          {canOpenCase && (
+            <Button variant="secondary" onClick={() => navigate(`/counselor/cases/${referral.counseling_case_id}`)} data-testid="open-counseling-case">
+              عرض ملف المتابعة
+            </Button>
+          )}
+        </section>
+      )}
+
       {referral.description && (
         <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-800">
           {referral.description}
         </p>
       )}
 
-      <div className="grid gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-3" data-testid="referral-routing">
+      <div className="teacher-referral-routing grid gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-3" data-testid="referral-routing">
         <p><span className="block text-xs font-bold text-slate-500">المُحيل</span><strong>{referral.created_by_name ?? "—"}</strong> ({referral.source_type_label})</p>
         <p><span className="block text-xs font-bold text-slate-500">الوكيل المسؤول</span><strong>{referral.assigned_vice_principal_name ?? "لم يُعيّن بعد"}</strong></p>
         <p><span className="block text-xs font-bold text-slate-500">{roleLabel("COUNSELOR", schoolType)}</span><strong>{referral.assigned_counselor_name ?? "لم تُحوّل للمرشد"}</strong></p>
@@ -297,7 +338,7 @@ export function ReferralDetailCard({
         <h3 className="mb-2 text-sm font-bold">الخط الزمني</h3>
         <ul className="space-y-1 text-sm text-slate-600" data-testid="referral-timeline">
           {referral.events.map((event) => (
-            <li key={event.id}>
+            <li key={event.id} className="teacher-referral-event">
               {event.event_type_label}
               {event.actor_name ? ` — ${event.actor_name}` : ""}
             </li>
@@ -386,36 +427,6 @@ export function ReferralDetailCard({
                 {referral.status === "REFERRED" ? "تغيير المرشد" : "تحويل للمرشد"}
               </Button>
             </>
-          )}
-          {referral.can_acknowledge && (
-            <Button
-              className="w-full justify-center sm:w-auto"
-              onClick={() => acknowledgeMutation.mutate()}
-              disabled={acknowledgeMutation.isPending}
-              data-testid="acknowledge-referral"
-            >
-              استلام الحالة
-            </Button>
-          )}
-          {(canManage || isCounselor) && referral.counseling_case_id && (
-            <Button
-              variant="secondary"
-              className="w-full justify-center sm:w-auto"
-              onClick={() => navigate(`/counselor/cases/${referral.counseling_case_id}`)}
-              data-testid="open-counseling-case"
-            >
-              فتح ملف المتابعة
-            </Button>
-          )}
-          {(roles.includes("SCHOOL_MANAGER") || isCounselor) && referral.status === "ACKNOWLEDGED" && !referral.counseling_case_id && (
-            <Button
-              className="w-full justify-center sm:w-auto"
-              onClick={() => openCaseMutation.mutate()}
-              disabled={openCaseMutation.isPending}
-              data-testid="create-counseling-case"
-            >
-              {openCaseMutation.isPending ? "جارٍ فتح الملف..." : "فتح ملف المتابعة"}
-            </Button>
           )}
           {(referral.can_close || referral.can_cancel) && (
             <label className="flex min-w-0 flex-col gap-1 text-sm sm:min-w-56 sm:flex-1">

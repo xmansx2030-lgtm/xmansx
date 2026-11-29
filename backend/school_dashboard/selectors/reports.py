@@ -117,6 +117,7 @@ def absence_report(*, school, date_range, scope, params) -> dict:
             "student__guardian_mobile",
             "section_id",
             "section__name",
+            "section__department",
             "section__grade__name",
         )
         .annotate(
@@ -145,7 +146,9 @@ def absence_report(*, school, date_range, scope, params) -> dict:
             "full_name": row["student__full_name"],
             "guardian_mobile": row["student__guardian_mobile"] or "",
             "grade_name": row["section__grade__name"],
+            "section_id": row["section_id"],
             "section_name": row["section__name"],
+            "section_department": row["section__department"],
             "full_absence_days": row["full_absence_days"],
             "partial_absence_days": row["partial_absence_days"],
             "absent_periods": row["absent_periods"] or 0,

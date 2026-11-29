@@ -3,8 +3,7 @@
  * يمنع أن يبتلع دمج لاحق تبويبًا من مرحلة سابقة (البنود 28-29 و43-46).
  */
 
-import { screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { queryClient } from "@/app/queryClient";
@@ -115,17 +114,18 @@ describe("unified student profile (phase 12 + 13)", () => {
             cancelled_by_name: null,
             cancelled_at: null,
             cancellation_reason: "",
+            gate_release: { released_at: "2026-09-06T07:37:00Z", released_by_name: "ناصر الحارس" },
           }],
         },
       },
     });
-    renderApp("/students/5/attendance");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "الاستئذانات" }));
+    renderApp("/students/5/attendance?tab=leaves");
     const tab = await screen.findByTestId("student-leaves-tab");
     expect(tab).toHaveTextContent("موعد طبي لدى المستشفى");
-    expect(tab).toHaveTextContent("وقت الخروج 10:35");
+    expect(tab).toHaveTextContent("الوقت المصرّح به");
     expect(tab).toHaveTextContent("سعد الوكيل");
+    expect(tab).toHaveTextContent("خرج من البوابة");
+    expect(tab).toHaveTextContent("بواسطة ناصر الحارس");
   });
 
   it("shows the counselor the read-only tabs without an admin link set", async () => {
@@ -164,7 +164,8 @@ describe("navigation after the merge", () => {
   it("teacher sees only his own referrals, no official documents or admin pages", async () => {
     mockApi({ "/auth/me/": { body: roleMe(["TEACHER"]) } });
     renderApp("/");
-    expect(await screen.findByRole("link", { name: "التحويلات" })).toBeInTheDocument();
+    const sidebar = await screen.findByRole("navigation", { name: "التنقل الرئيسي" });
+    expect(within(sidebar).getByRole("link", { name: "التحويلات" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "الإحالات" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "الإنذارات" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "الأعذار" })).not.toBeInTheDocument();

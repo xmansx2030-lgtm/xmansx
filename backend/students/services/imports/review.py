@@ -11,7 +11,11 @@ from common.security.identifiers import (
 )
 from students.models import Section, StudentImportJob, StudentImportRow
 from students.services.imports import comparison, validation
-from students.services.imports.normalization import normalize_student_number, normalize_text
+from students.services.imports.normalization import (
+    normalize_grade_label,
+    normalize_student_number,
+    normalize_text,
+)
 
 _DERIVED_FIELDS = {
     "status", "matched_student_id", "changes", "needs_enrollment",
@@ -141,12 +145,14 @@ def correct_row(
             department=section.department,
         )
         errors.difference_update({"MISSING_GRADE", "MISSING_SECTION"})
+        errors.discard("INVALID_DEPARTMENT")
         changed_fields.append("section")
 
     if "section_code" in corrections:
+        grade_code = corrections.get("grade_code", data.get("grade_code"))
         candidates = [
             item for item in job.summary.get("section_candidates", [])
-            if item["grade_code"] == data.get("grade_code")
+            if item["grade_code"] == grade_code
             and item["section_code"] == corrections["section_code"]
             and (
                 "department" not in corrections
@@ -159,13 +165,25 @@ def correct_row(
                 "الفصل المحدد غير موجود ضمن الصفوف الموثوقة في ملف نور.",
             )
         candidate = candidates[0]
+        if grade_code != data.get("grade_code"):
+            _, _, sequence = normalize_grade_label(candidate["grade_name"])
+            data.update(grade_code=grade_code, grade_name=candidate["grade_name"],
+                        grade_sequence=sequence)
         data.update(
             section_code=candidate["section_code"],
             section_name=candidate["section_name"],
             department=candidate.get("department", ""),
         )
-        errors.discard("MISSING_SECTION")
+        errors.difference_update({"MISSING_GRADE", "MISSING_SECTION", "INVALID_DEPARTMENT"})
         changed_fields.append("section")
+
+    if "department" in corrections and not {"section_code", "section_id"}.intersection(corrections):
+        department = normalize_text(corrections["department"])
+        if len(department) > 100:
+            raise ApiError("VALIDATION_ERROR", "اسم القسم يتجاوز 100 حرف.")
+        data["department"] = department
+        errors.discard("INVALID_DEPARTMENT")
+        changed_fields.append("department")
 
     if not changed_fields:
         raise ApiError("VALIDATION_ERROR", "أرسل تصحيحًا واحدًا على الأقل.")

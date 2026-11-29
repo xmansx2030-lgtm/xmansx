@@ -154,6 +154,21 @@ describe("excuses page (Phase 10)", () => {
     expect(preview).toHaveTextContent("بيانات اليوم غير مكتملة: 3 حصة لم تعتمد بعد");
   });
 
+  it("opens an excuse directly from its dashboard URL", async () => {
+    mockApi({
+      "/auth/me/": { body: meWithRoles(["VICE_PRINCIPAL"]) },
+      "/excuses/kpis/": { body: KPIS },
+      "/excuses/7/": { body: DETAIL },
+      "/excuses/": { body: { ...LIST, count: 0, results: [] } },
+    });
+    renderApp("/excuses?excuse=7");
+    const detail = await screen.findByTestId("excuse-detail");
+    expect(within(detail).getByRole("heading", { name: "محمد أحمد" })).toHaveFocus();
+    const user = userEvent.setup();
+    await user.click(within(detail).getByRole("button", { name: "إغلاق" }));
+    expect(screen.queryByTestId("excuse-detail")).not.toBeInTheDocument();
+  });
+
   it("sends the preview hash when approving", async () => {
     const { calls } = mockApi({
       "/auth/me/": { body: meWithRoles(["VICE_PRINCIPAL"]) },
@@ -226,7 +241,7 @@ describe("excuses page (Phase 10)", () => {
     expect(JSON.parse(String(rejectCall!.init!.body))).toEqual({ reason: "بلا مستند" });
   });
 
-  it("cancels an approved excuse and shows voided coverage", async () => {
+  it.each([false, true])("cancels an approved excuse with restored eligibility %s", async (restored) => {
     const approved = {
       ...DETAIL,
       status: "APPROVED",
@@ -244,11 +259,18 @@ describe("excuses page (Phase 10)", () => {
         },
       ],
     };
+    const target = "/warnings?student=5&warning_type=UNEXCUSED_FULL_DAY_ABSENCE";
+    const cancelled = {
+      ...approved,
+      status: "CANCELLED",
+      status_label: "ملغى",
+      restored_warning: restored ? { target_url: target, level: "LEVEL_1", current_value: 3, threshold: 3 } : null,
+    };
     const { calls } = mockApi({
       "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) },
       "/excuses/kpis/": { body: KPIS },
-      "/excuses/7/cancel/": { body: { ...approved, status: "CANCELLED" } },
-      "/excuses/7/": { body: approved },
+      "/excuses/7/cancel/": { body: cancelled },
+      "/excuses/7/": () => ({ body: calls.some((call) => call.url.includes("/excuses/7/cancel/")) ? cancelled : approved }),
       "/excuses/": { body: LIST },
     });
     renderApp("/excuses");
@@ -261,6 +283,14 @@ describe("excuses page (Phase 10)", () => {
     await user.click(screen.getByTestId("cancel-excuse"));
     const cancelCall = calls.find((call) => call.url.includes("/excuses/7/cancel/"));
     expect(JSON.parse(String(cancelCall!.init!.body))).toEqual({ reason: "خطأ إداري" });
+    const card = within(screen.getByTestId("excuse-detail"));
+    await card.findByText("ملغى", { exact: true });
+    if (restored) {
+      expect(await card.findByRole("link", { name: "فتح استحقاق الطالب" })).toHaveAttribute("href", target);
+      expect(card.getByText("عاد استحقاق الإنذار بعد إلغاء العذر")).toBeVisible();
+    } else {
+      expect(card.queryByRole("link", { name: "فتح استحقاق الطالب" })).not.toBeInTheDocument();
+    }
   });
 
   it("uploads an attachment as FormData", async () => {

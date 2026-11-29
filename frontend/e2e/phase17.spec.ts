@@ -382,6 +382,7 @@ test("platform admin workspaces and subscription flow remain usable on a phone",
   await assertNoPageOverflow(page);
 
   await page.getByRole("tab", { name: "الباقات", exact: true }).click();
+  await page.getByRole("button", { name: "إضافة باقة", exact: true }).click();
   await expect(page.getByRole("heading", { name: "إنشاء باقة جديدة" })).toBeVisible();
   await expect(page.getByLabel("اسم الباقة")).toBeVisible();
   await assertNoPageOverflow(page);

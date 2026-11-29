@@ -331,6 +331,7 @@ def test_cancel_endpoint(api_env):
     body = cancelled.json()
     assert body["status"] == "CANCELLED"
     assert body["active_coverage_count"] == 0
+    assert body["restored_warning"] is None
     assert all(c["status"] == "VOIDED" for c in body["coverages"])
 
 

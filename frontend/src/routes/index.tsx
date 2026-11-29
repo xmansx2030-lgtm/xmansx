@@ -113,6 +113,15 @@ export const routes = [
                     lazy: async () => ({ Component: (await import("@/features/auth/AccountPage")).AccountPage }),
                   },
                   {
+                    element: <RequireSchoolRoles allowedRoles={["VICE_PRINCIPAL"]} />,
+                    children: [
+                      {
+                        path: "deputy/tasks",
+                        lazy: async () => ({ Component: (await import("@/features/dashboard/DeputyTasksPage")).DeputyTasksPage }),
+                      },
+                    ],
+                  },
+                  {
                     element: <RequireSchoolRoles allowedRoles={["SCHOOL_MANAGER", "VICE_PRINCIPAL"]} />,
                     children: [
                       {
@@ -175,6 +184,10 @@ export const routes = [
                   {
                     element: <RequireSchoolRoles allowedRoles={["SCHOOL_MANAGER"]} />,
                     children: [
+                      {
+                        path: "school/tasks",
+                        lazy: async () => ({ Component: (await import("@/features/dashboard/ManagerTasksPage")).ManagerTasksPage }),
+                      },
                       {
                         path: "devices",
                         lazy: async () => ({ Component: (await import("@/features/devices/DevicesSettingsPage")).DevicesSettingsPage }),

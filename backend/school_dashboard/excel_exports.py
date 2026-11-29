@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from io import BytesIO
-from typing import Any
 
 from django.http import HttpResponse
 from openpyxl import Workbook
@@ -11,58 +10,8 @@ from openpyxl.styles import Alignment, Font, PatternFill, Side
 from openpyxl.styles.borders import Border
 from openpyxl.utils import get_column_letter
 
+from school_dashboard.report_exports import REPORT_DEFINITIONS, report_cell, report_scope_label
 from schools.models import School
-
-REPORT_DEFINITIONS: dict[str, dict[str, Any]] = {
-    "absence": {
-        "title": "تقرير الغياب",
-        "sheet": "الغياب",
-        "filename": "absence-report.xlsx",
-        "columns": [
-            ("الطالب", "full_name", 24),
-            ("جوال ولي الأمر", "guardian_mobile", 18),
-            ("الصف", "grade_name", 14),
-            ("الفصل", "section_name", 12),
-            ("أيام غياب كامل", "full_absence_days", 16),
-            ("أيام غياب جزئي", "partial_absence_days", 16),
-            ("حصص غياب", "absent_periods", 14),
-            ("حصص بعذر", "excused_absent_periods", 14),
-            ("حصص دون عذر", "unexcused_absent_periods", 16),
-            ("أيام غير مكتملة", "incomplete_days", 16),
-        ],
-    },
-    "lateness": {
-        "title": "تقرير التأخر الصباحي",
-        "sheet": "التأخر",
-        "filename": "lateness-report.xlsx",
-        "columns": [
-            ("الطالب", "full_name", 24),
-            ("الصف", "grade_name", 14),
-            ("الفصل", "section_name", 12),
-            ("مرات التأخر الصباحي", "morning_occurrences", 20),
-            ("الدقائق المحتسبة", "morning_minutes", 18),
-        ],
-    },
-    "referrals": {
-        "title": "تقرير مسار الإحالات",
-        "sheet": "الإحالات",
-        "filename": "referrals-report.xlsx",
-        "columns": [
-            ("الطالب", "student.full_name", 24),
-            ("الصف", "student.grade_name", 14),
-            ("الفصل", "student.section_name", 12),
-            ("الفئة", "category_label", 16),
-            ("السبب", "reason_label", 22),
-            ("المحيل", "created_by_name", 20),
-            ("الوكيل المسؤول", "assigned_vice_principal_name", 20),
-            ("المرشد", "assigned_counselor_name", 20),
-            ("الأولوية", "priority_label", 12),
-            ("الحالة", "status_label", 14),
-            ("التاريخ", "created_at", 18),
-        ],
-    },
-}
-
 
 HEADER_FILL = PatternFill("solid", fgColor="0F766E")
 HEADER_FONT = Font(name="Arial", bold=True, color="FFFFFF")
@@ -70,24 +19,6 @@ TITLE_FONT = Font(name="Arial", bold=True, size=16, color="102420")
 LABEL_FONT = Font(name="Arial", bold=True, color="4B5B58")
 BODY_FONT = Font(name="Arial", color="102420")
 THIN_BORDER = Border(bottom=Side(style="thin", color="DCE4E2"))
-
-
-def _nested_value(row: dict, key: str) -> Any:
-    current: Any = row
-    for part in key.split("."):
-        if current is None:
-            return ""
-        if isinstance(current, dict):
-            current = current.get(part)
-        else:
-            return ""
-    return current if current is not None else ""
-
-
-def _date_label(value: str | None) -> str:
-    if not value:
-        return ""
-    return value.split("T", 1)[0]
 
 
 def _write_metadata(
@@ -100,16 +31,7 @@ def _write_metadata(
 
     range_context = context["range"]
     scope = context["scope"]
-    scope_label = "كل المدرسة"
-    if scope.get("section_id"):
-        scope_label = "فصل محدد حسب الفلتر"
-    elif scope.get("grade_id"):
-        scope_label = "صف محدد حسب الفلتر"
-    if scope.get("counselor_membership_id"):
-        scope_label = "الإحالات الخاصة بالمرشد" + (
-            f" - {scope_label}" if scope_label != "كل المدرسة" else ""
-        )
-
+    scope_label = report_scope_label(scope)
     metadata = [
         ("المدرسة", school.name),
         ("الفترة", f"{range_context['from_date']} - {range_context['to_date']}"),
@@ -158,9 +80,7 @@ def build_report_workbook(*, report_type: str, school: School, payload: dict) ->
 
     for row_index, report_row in enumerate(payload["results"], start=header_row + 1):
         for column_index, (_, key, _) in enumerate(columns, start=1):
-            value = _nested_value(report_row, key)
-            if key == "created_at":
-                value = _date_label(value)
+            value = report_cell(report_row, key)
             cell = sheet.cell(row=row_index, column=column_index, value=value)
             cell.font = BODY_FONT
             cell.alignment = Alignment(horizontal="right", vertical="top", wrap_text=True)

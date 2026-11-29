@@ -1,16 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowRight,
-  CheckCircle2,
-  Clock3,
+  ArrowLeft,
+  Check,
   FilterX,
-  GraduationCap,
+  Inbox,
   Search,
   Send,
+  UserRound,
   UserRoundPlus,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { adaptivePollingInterval, POLLING } from "@/app/polling";
 import { Button } from "@/components/Button";
@@ -28,11 +27,12 @@ import {
 } from "@/features/referrals/api";
 import { ReferralCreateCard } from "@/features/referrals/ReferralCreateCard";
 import { ReferralDetailCard } from "@/features/referrals/ReferralDetailCard";
-import { ReferralsTable } from "@/features/referrals/ReferralsPage";
+import { ReferralStatusBadge } from "@/features/referrals/ReferralsPage";
 import { useActiveSchoolId } from "@/features/settings/hooks";
 import { roleLabel, studentLabel, studentPluralLabel } from "@/utils/roles";
 
 const teacherAttentionPollInterval = adaptivePollingInterval(POLLING.teacherAttention);
+const referralDate = new Intl.DateTimeFormat("ar-SA-u-ca-gregory", { dateStyle: "medium" });
 
 /** مساحة المعلم لإنشاء إحالة تمر بالوكيل المسؤول قبل المرشد. */
 export function MyReferralsPage() {
@@ -49,6 +49,11 @@ export function MyReferralsPage() {
   const [candidatePage, setCandidatePage] = useState(1);
   const [referralPage, setReferralPage] = useState(1);
   const [notice, setNotice] = useState<string | null>(null);
+  const createForm = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (selectedStudent) createForm.current?.focus();
+  }, [selectedStudent]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -140,222 +145,247 @@ export function MyReferralsPage() {
   const total = list.data?.count ?? 0;
   const activeCount = openReferrals.data?.count ?? 0;
   const closedCount = Math.max(0, total - activeCount);
-  const summaryPending = openReferrals.isPending;
+  const activeSummaryReady = openReferrals.isSuccess;
+  const completeSummaryReady = activeSummaryReady && list.isSuccess;
   const studentSingular = studentLabel(schoolType);
   const studentPlural = studentPluralLabel(schoolType);
   const counselorLabel = roleLabel("COUNSELOR", schoolType);
+  const hasSearchFilters = Boolean(searchInput.trim() || grade || section);
+  const referralSummary = [
+    { label: "قيد المتابعة", count: activeSummaryReady ? activeCount : "—" },
+    { label: "مغلقة أو ملغاة", count: completeSummaryReady ? closedCount : "—" },
+    { label: "إجمالي الإحالات", count: list.isSuccess ? total : "—" },
+  ];
 
   return (
-    <div className="ds-page" data-testid="teacher-referrals-page">
+    <div className="ds-page teacher-care" data-testid="teacher-referrals-page">
       <PageHeader
         icon={Send}
         eyebrow={`مساحة ${roleLabel("TEACHER", schoolType)}`}
         title="إحالات الطلاب"
-        description={`ابحث عن ${studentSingular} وأنشئ الإحالة؛ ستصل أولًا إلى وكيل الصف أو الفصل، ثم يحلها أو يحولها إلى ${counselorLabel}.`}
+        description={`أرسل إحالة إلى الوكيل المسؤول وتابع مسارها حتى الإغلاق أو تحويلها إلى ${counselorLabel}.`}
         tone="teacher"
-        badge={list.isPending ? "جارٍ التحديث" : `${total} إحالة`}
         actions={(
-          <Link to="/workspace" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-bold text-white ring-1 ring-white/15 transition hover:bg-white/15 sm:w-auto">
-            <ArrowRight aria-hidden size={17} />
-            العودة للتحضير
-          </Link>
+          <a href="#my-referrals" className="teacher-care-header-link">
+            <Inbox aria-hidden size={17} /> متابعة إحالاتي
+          </a>
         )}
-      />
+      >
+        <dl className="teacher-care-numbers" aria-label="ملخص الإحالات">
+          {referralSummary.map(({ label, count }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{count}</dd>
+            </div>
+          ))}
+        </dl>
+      </PageHeader>
 
-      <section className="overflow-hidden rounded-3xl border border-teal-100 bg-white shadow-lg shadow-teal-950/5" aria-labelledby="new-referral-title">
-        <div className="border-b border-teal-100 bg-gradient-to-l from-teal-50 to-white p-5 sm:p-6">
-          <div className="flex items-start gap-3">
-            <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-teal-600 text-white shadow-sm">
-              <UserRoundPlus aria-hidden size={21} />
-            </span>
-            <div>
-              <h2 id="new-referral-title" className="text-lg font-black text-slate-900">إنشاء تحويل جديد</h2>
-              <p className="mt-1 text-sm leading-6 text-slate-600">اختر {studentSingular} أولًا، ثم سجّل سبب الإحالة والملاحظة.</p>
+      {notice && <p role="status" className="teacher-care-success" data-testid="referral-done"><Check aria-hidden size={18} className="shrink-0" />{notice}</p>}
+
+      <div className="teacher-referral-workspace">
+        <section className="teacher-panel teacher-care-panel" aria-labelledby="new-referral-title">
+          <div className="teacher-care-section-heading">
+            <div className="flex items-start gap-3">
+              <span className="teacher-care-icon">
+                <UserRoundPlus aria-hidden size={21} />
+              </span>
+              <div>
+                <h2 id="new-referral-title" className="text-lg font-bold text-slate-900">إنشاء تحويل جديد</h2>
+                <p className="mt-1 text-sm leading-6 text-slate-600">اختر {studentSingular} لإدخال سبب الإحالة.</p>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="space-y-5 p-4 sm:p-6">
-          <form className="grid gap-3 lg:grid-cols-[minmax(14rem,2fr)_1fr_1fr_auto] lg:items-end" onSubmit={applySearch}>
-            <label className="block text-sm font-bold text-slate-700">
-              اسم {studentSingular}
-              <span className="relative mt-1.5 block">
-                <Search aria-hidden size={17} className="pointer-events-none absolute end-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="search"
-                  value={searchInput}
+          <div className="teacher-care-panel-body space-y-4">
+            <form className="teacher-referral-search teacher-care-fields" onSubmit={applySearch}>
+              <label className="col-span-2 block text-sm font-bold text-slate-700">
+                اسم {studentSingular}
+                <span className="relative mt-1.5 block">
+                  <Search aria-hidden size={17} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type="search"
+                    value={searchInput}
+                    onChange={(event) => {
+                      setSearchInput(event.target.value);
+                      setCandidatePage(1);
+                      setSelectedStudent(null);
+                    }}
+                    placeholder={`ابحث باسم ${studentSingular}`}
+                    className="min-h-11 w-full ps-10"
+                    data-testid="referral-student-search"
+                  />
+                </span>
+              </label>
+              <label className="min-w-0 text-sm font-bold text-slate-700">
+                الصف
+                <select
+                  value={grade}
                   onChange={(event) => {
-                    setSearchInput(event.target.value);
+                    setGrade(event.target.value);
+                    setSection("");
                     setCandidatePage(1);
                     setSelectedStudent(null);
                   }}
-                  placeholder={`ابحث باسم ${studentSingular}`}
-                  className="min-h-11 w-full pe-10 ps-3"
-                  data-testid="referral-student-search"
-                />
-                <span className="mt-1 block text-xs font-medium text-slate-500">
-                  تتحدث النتائج تلقائيًا أثناء الكتابة.
-                </span>
-              </span>
-            </label>
-            <label className="block text-sm font-bold text-slate-700">
-              الصف
-              <select
-                value={grade}
-                onChange={(event) => {
-                  setGrade(event.target.value);
-                  setSection("");
-                  setCandidatePage(1);
-                  setSelectedStudent(null);
-                }}
-                className="mt-1.5 min-h-11 w-full"
-                data-testid="referral-grade-filter"
-              >
-                <option value="">كل الصفوف</option>
-                {grades.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select>
-            </label>
-            <label className="block text-sm font-bold text-slate-700">
-              الفصل
-              <select
-                value={section}
-                onChange={(event) => {
-                  setSection(event.target.value);
-                  setCandidatePage(1);
-                  setSelectedStudent(null);
-                }}
-                className="mt-1.5 min-h-11 w-full"
-                data-testid="referral-section-filter"
-              >
-                <option value="">كل الفصول</option>
-                {filteredSections.map((item) => (
-                  <option key={item.id} value={item.id}>{item.grade_name} / {item.name}{item.department ? ` / ${item.department}` : ""}</option>
-                ))}
-              </select>
-            </label>
-            <div className="grid grid-cols-2 gap-2 lg:flex">
-              <Button type="submit" className="justify-center"><Search aria-hidden size={16} /> بحث</Button>
-              <Button type="button" variant="secondary" className="justify-center" onClick={resetSearch} aria-label="مسح فلاتر البحث">
-                <FilterX aria-hidden size={17} /> مسح
-              </Button>
-            </div>
-          </form>
-
-          {selectedStudent && (
-            <ReferralCreateCard
-              key={selectedStudent.id}
-              student={{ id: selectedStudent.id, name: selectedStudent.full_name }}
-              onCreated={(id) => finishReferral("تم إرسال الإحالة إلى الوكيل المسؤول، ويمكنك متابعة مسارها أدناه.", id)}
-              onContributed={(id) => finishReferral("أضيفت ملاحظتك إلى ملف المتابعة المفتوح ويمكنك متابعته أدناه.", id)}
-              onCancel={() => setSelectedStudent(null)}
-            />
-          )}
-
-          {candidates.isPending && <Spinner label={`جارٍ تحميل ${studentPlural}...`} />}
-          {candidates.isError && <ErrorState error={candidates.error} />}
-          {candidates.isSuccess && candidates.data.results.length === 0 && (
-            <EmptyState title={`لا يوجد ${studentSingular} مطابق`} description="غيّر الاسم أو اختر صفًا أو فصلًا آخر." compact />
-          )}
-          {candidates.isSuccess && candidates.data.results.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm font-bold text-slate-700">نتائج البحث</p>
-                <p className="text-xs text-slate-500" aria-live="polite">{candidates.data.count} {studentSingular}</p>
+                  className="mt-1.5 min-h-11 w-full"
+                  data-testid="referral-grade-filter"
+                >
+                  <option value="">كل الصفوف</option>
+                  {grades.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label>
+              <label className="min-w-0 text-sm font-bold text-slate-700">
+                الفصل
+                <select
+                  value={section}
+                  onChange={(event) => {
+                    setSection(event.target.value);
+                    setCandidatePage(1);
+                    setSelectedStudent(null);
+                  }}
+                  className="mt-1.5 min-h-11 w-full"
+                  data-testid="referral-section-filter"
+                >
+                  <option value="">كل الفصول</option>
+                  {filteredSections.map((item) => (
+                    <option key={item.id} value={item.id}>{item.grade_name} / {item.name}{item.department ? ` / ${item.department}` : ""}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="col-span-2 flex flex-wrap items-center gap-2">
+                <Button type="submit" variant="secondary"><Search aria-hidden size={16} /> بحث</Button>
+                {hasSearchFilters && (
+                  <Button variant="ghost" onClick={resetSearch} aria-label="مسح فلاتر البحث">
+                    <FilterX aria-hidden size={17} /> مسح الفلاتر
+                  </Button>
+                )}
               </div>
-              <ul className="grid gap-2 md:grid-cols-2 xl:grid-cols-3" data-testid="referral-candidates">
-                {candidates.data.results.map((student) => {
-                  const isSelected = selectedStudent?.id === student.id;
-                  return (
-                    <li key={student.id}>
+            </form>
+
+            {candidates.isPending && <Spinner label={`جارٍ تحميل ${studentPlural}...`} />}
+            {candidates.isError && <div className="space-y-2"><ErrorState error={candidates.error} /><Button variant="secondary" onClick={() => void candidates.refetch()}>إعادة البحث</Button></div>}
+            {candidates.isSuccess && candidates.data.results.length === 0 && (
+              <EmptyState title={`لا يوجد ${studentSingular} مطابق`} description="غيّر الاسم أو اختر صفًا أو فصلًا آخر." compact />
+            )}
+            {candidates.isSuccess && candidates.data.results.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm font-bold text-slate-700">نتائج البحث</p>
+                  <p className="text-xs text-slate-500" aria-live="polite">{candidates.data.count} {studentSingular}</p>
+                </div>
+                <ul className="grid gap-2" data-testid="referral-candidates">
+                  {candidates.data.results.map((student) => {
+                    const isSelected = selectedStudent?.id === student.id;
+                    return (
+                      <li key={student.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotice(null);
+                            setSelectedStudent(isSelected ? null : student);
+                          }}
+                          className="teacher-list-item teacher-candidate"
+                          aria-pressed={isSelected}
+                          aria-controls={isSelected ? "teacher-referral-composer" : undefined}
+                          data-testid={`referral-candidate-${student.id}`}
+                        >
+                          <span className="teacher-care-avatar"><UserRound aria-hidden size={18} /></span>
+                          <span className="min-w-0 flex-1">
+                            <strong className="block break-words text-sm text-slate-900">{student.full_name}</strong>
+                            <span className="mt-1 block text-xs text-slate-500">{student.grade.name} / {student.section.name}</span>
+                          </span>
+                          <span className="teacher-candidate-action">
+                            {isSelected ? <Check aria-hidden size={16} /> : <ArrowLeft aria-hidden size={16} />}
+                            <span className="sr-only">{isSelected ? "تم الاختيار" : "اختيار"}</span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <Pagination
+                  page={candidatePage}
+                  hasNext={Boolean(candidates.data.next)}
+                  hasPrevious={Boolean(candidates.data.previous)}
+                  onChange={(page: number) => {
+                    setCandidatePage(page);
+                    setSelectedStudent(null);
+                  }}
+                />
+              </div>
+            )}
+            {selectedStudent && (
+              <div id="teacher-referral-composer" ref={createForm} tabIndex={-1} className="teacher-scroll-target teacher-care-fields" aria-label="نموذج الإحالة">
+                <ReferralCreateCard
+                  key={selectedStudent.id}
+                  student={{ id: selectedStudent.id, name: selectedStudent.full_name }}
+                  onCreated={(id) => finishReferral("تم إرسال الإحالة إلى الوكيل المسؤول، ويمكنك متابعة مسارها أدناه.", id)}
+                  onContributed={(id) => finishReferral("أضيفت ملاحظتك إلى ملف المتابعة المفتوح ويمكنك متابعته أدناه.", id)}
+                  onCancel={() => {
+                    document.querySelector<HTMLButtonElement>(`[data-testid="referral-candidate-${selectedStudent.id}"]`)?.focus();
+                    setSelectedStudent(null);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section id="my-referrals" tabIndex={-1} className="teacher-panel teacher-care-panel teacher-scroll-target" aria-labelledby="my-referrals-title">
+          <div className="teacher-care-section-heading flex items-start gap-3">
+            <span className="teacher-care-icon"><Inbox aria-hidden size={21} /></span>
+            <div>
+              <h2 id="my-referrals-title" className="text-lg font-bold text-slate-900">متابعة إحالاتي</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">حالة كل إحالة وآخر جهة أُسندت إليها.</p>
+            </div>
+          </div>
+          <div className="teacher-care-panel-body space-y-3">
+            {list.isPending && <Spinner label="جارٍ تحميل الإحالات..." />}
+            {list.isError && <div className="space-y-2"><ErrorState error={list.error} /><Button variant="secondary" onClick={() => void list.refetch()}>إعادة المحاولة</Button></div>}
+            {list.isSuccess && rows.length === 0 && (
+              <EmptyState title="لا توجد إحالات" description="لم تنشئ أي إحالة بعد. اختر الطالب من نموذج التحويل للبدء." testId="no-referrals" compact />
+            )}
+            {list.isSuccess && (
+              <>
+                <ul className="teacher-referral-ledger" data-testid="my-referrals-rows">
+                  {rows.map((row) => (
+                    <li key={row.id} data-testid={`referral-row-${row.id}`}>
                       <button
                         type="button"
-                        onClick={() => {
-                          setNotice(null);
-                          setSelectedStudent(isSelected ? null : student);
-                        }}
-                        className={`flex min-h-20 w-full items-center justify-between gap-3 rounded-2xl border p-3 text-start transition ${isSelected ? "border-teal-500 bg-teal-50 ring-2 ring-teal-500/15" : "border-slate-200 bg-white hover:border-teal-300 hover:bg-slate-50"}`}
-                        aria-pressed={isSelected}
-                        data-testid={`referral-candidate-${student.id}`}
+                        className="teacher-list-item teacher-referral-row"
+                        data-testid={`open-referral-${row.id}`}
+                        aria-expanded={selectedReferral === row.id}
+                        aria-controls={selectedReferral === row.id ? "referral-details" : undefined}
+                        onClick={() => setSelectedReferral((current) => current === row.id ? null : row.id)}
                       >
-                        <span className="min-w-0">
-                          <strong className="block break-words text-sm text-slate-900">{student.full_name}</strong>
-                          <span className="mt-1 block text-xs text-slate-500">{student.grade.name} / {student.section.name}</span>
+                        <span className="flex flex-wrap items-center justify-between gap-2">
+                          <strong className="break-words text-slate-900">{row.student.full_name}</strong>
+                          <ReferralStatusBadge status={row.status} label={row.status_label} />
                         </span>
-                        <span className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-bold ${isSelected ? "bg-teal-700 text-white" : "bg-teal-50 text-teal-800"}`}>
-                          {isSelected ? "تم الاختيار" : "اختيار"}
+                        <span className="break-words text-sm text-slate-700">{row.category_label} · {row.reason_label}</span>
+                        <span className="teacher-referral-row-meta">
+                          <span>{row.assigned_counselor_name ?? row.assigned_vice_principal_name ?? "بانتظار التوزيع"}</span>
+                          <time dateTime={row.created_at}>{referralDate.format(new Date(row.created_at))}</time>
+                          <span className="teacher-referral-more"><span className="sr-only">التفاصيل</span><ArrowLeft aria-hidden size={16} /></span>
                         </span>
                       </button>
                     </li>
-                  );
-                })}
-              </ul>
-              <Pagination
-                page={candidatePage}
-                hasNext={Boolean(candidates.data.next)}
-                hasPrevious={Boolean(candidates.data.previous)}
-                onChange={(page: number) => {
-                  setCandidatePage(page);
-                  setSelectedStudent(null);
-                }}
-              />
-            </div>
-          )}
-        </div>
-      </section>
-
-      {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-bold text-emerald-900" data-testid="referral-done">{notice}</p>}
-
-      <section className="space-y-4" aria-labelledby="my-referrals-title">
-        <div className="flex items-start gap-3">
-          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-blue-50 text-blue-700"><GraduationCap aria-hidden size={21} /></span>
-          <div>
-            <h2 id="my-referrals-title" className="text-xl font-black text-slate-900">متابعة إحالاتي</h2>
-            <p className="mt-1 text-sm text-slate-600">تابع مراجعة الوكيل، والتحويل للمرشد عند الحاجة، والإغلاق دون الاطلاع على إحالات زملائك.</p>
+                  ))}
+                </ul>
+                <Pagination
+                  page={referralPage}
+                  hasNext={Boolean(list.data.next)}
+                  hasPrevious={Boolean(list.data.previous)}
+                  onChange={(page: number) => {
+                    setReferralPage(page);
+                    setSelectedReferral(null);
+                  }}
+                />
+              </>
+            )}
           </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label={`ملخص إحالات ${roleLabel("TEACHER", schoolType)}`}>
-          <div className="rounded-2xl border border-blue-100 bg-blue-50/70 p-4">
-            <Clock3 aria-hidden size={20} className="mb-3 text-blue-600" />
-            <p className="text-2xl font-black text-slate-900">{summaryPending ? "—" : activeCount}</p>
-            <p className="text-sm font-medium text-slate-600">قيد المتابعة</p>
-          </div>
-          <div className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-4">
-            <CheckCircle2 aria-hidden size={20} className="mb-3 text-emerald-600" />
-            <p className="text-2xl font-black text-slate-900">{summaryPending ? "—" : closedCount}</p>
-            <p className="text-sm font-medium text-slate-600">مغلقة أو ملغاة</p>
-          </div>
-          <div className="col-span-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:col-span-1">
-            <Send aria-hidden size={20} className="mb-3 text-slate-500" />
-            <p className="text-2xl font-black text-slate-900">{list.isPending ? "—" : total}</p>
-            <p className="text-sm font-medium text-slate-600">إجمالي إحالاتك</p>
-          </div>
-        </div>
-
-        {list.isPending && <Spinner label="جارٍ تحميل الإحالات..." />}
-        {list.isError && <ErrorState error={list.error} />}
-        {list.isSuccess && (
-          <>
-            <ReferralsTable
-              rows={rows}
-              onSelect={(id) => setSelectedReferral(selectedReferral === id ? null : id)}
-              selectedId={selectedReferral}
-              emptyText="لم تنشئ أي إحالة بعد. ابحث عن الطالب من نموذج التحويل أعلاه."
-              testId="my-referrals-rows"
-              studentTitle={studentLabel(schoolType, true)}
-            />
-            <Pagination
-              page={referralPage}
-              hasNext={Boolean(list.data.next)}
-              hasPrevious={Boolean(list.data.previous)}
-              onChange={(page: number) => {
-                setReferralPage(page);
-                setSelectedReferral(null);
-              }}
-            />
-          </>
-        )}
-      </section>
+        </section>
+      </div>
 
       {selectedReferral !== null && (
         <ReferralDetailCard
@@ -363,7 +393,10 @@ export function MyReferralsPage() {
           onChanged={() => {
             void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "my-referrals") });
           }}
-          onClose={() => setSelectedReferral(null)}
+          onClose={() => {
+            document.querySelector<HTMLButtonElement>(`[data-testid="open-referral-${selectedReferral}"]`)?.focus();
+            setSelectedReferral(null);
+          }}
         />
       )}
     </div>

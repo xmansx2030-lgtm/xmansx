@@ -40,6 +40,7 @@ class ParentExcuseRequest(TimestampedModel):
     notes = models.CharField(max_length=500, blank=True, default="")
     targets = models.JSONField(default=list)
     target_fingerprint = models.CharField(max_length=64)
+    pending_attachment_token = models.UUIDField(null=True, editable=False)
     administrative_excuse = models.ForeignKey(
         "excuses.AbsenceExcuse",
         null=True,
@@ -86,9 +87,17 @@ class ParentExcuseAttachment(TimestampedModel):
     mime_type = models.CharField(max_length=50)
     size_bytes = models.PositiveIntegerField()
     checksum = models.CharField(max_length=64)
+    upload_token = models.UUIDField(null=True, editable=False)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
     )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["parent_request", "upload_token"], name="uniq_parent_attachment_upload"
+            ),
+        ]
 
 
 class AttendanceCorrectionRequest(TimestampedModel):

@@ -1,7 +1,6 @@
 import {
   BadgeCheck,
   Building2,
-  CheckCircle2,
   LockKeyhole,
   LogIn,
   QrCode,
@@ -29,57 +28,28 @@ interface AccessCardProps {
 
 function AccessCard({ icon, eyebrow, title, description, action }: AccessCardProps) {
   return (
-    <main className="auth-shell relative flex min-h-dvh items-center justify-center overflow-hidden p-4 sm:p-8">
-      <div className="pointer-events-none absolute -right-28 -top-28 size-80 rounded-full bg-teal-300/10 blur-3xl" />
-      <div className="pointer-events-none absolute -bottom-32 -left-24 size-96 rounded-full bg-sky-300/10 blur-3xl" />
-
+    <main className="grid min-h-dvh place-items-center bg-[var(--color-canvas)] p-4 sm:p-8">
       <section
-        className="auth-card relative w-full min-w-0 max-w-xl overflow-hidden rounded-[2rem] border border-white/70 p-6 shadow-2xl shadow-slate-950/15 sm:p-9"
+        className="teacher-panel w-full max-w-lg overflow-hidden"
         data-testid="qr-access-gate"
       >
-        <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-l from-teal-500 via-emerald-400 to-sky-500" />
-
-        <div className="mb-7 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <span className="grid size-11 place-items-center rounded-2xl bg-slate-950 text-teal-300 shadow-lg shadow-slate-950/15">
+        <div className="teacher-panel-heading flex items-center gap-3">
+            <span className="teacher-heading-icon">
               <QrCode aria-hidden size={23} />
             </span>
             <div>
-              <p className="font-black text-slate-900">منصة المواظبة</p>
-              <p className="text-xs text-slate-500">بوابة رمز الفصل الآمنة</p>
+              <p className="font-bold text-slate-900">منصة المواظبة</p>
+              <p className="text-xs text-slate-600">بوابة رمز الفصل</p>
             </div>
-          </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
-            <ShieldCheck aria-hidden size={15} /> محمي
-          </span>
         </div>
 
-        <div className="mb-6 grid size-16 place-items-center rounded-2xl bg-teal-50 text-teal-800 ring-8 ring-teal-50/45">
-          {icon}
+        <div className="p-5 sm:p-7">
+          <div className="mb-4 grid size-12 place-items-center rounded-xl bg-teal-100 text-teal-900">{icon}</div>
+          <p className="text-sm font-bold text-teal-800">{eyebrow}</p>
+          <h1 className="mt-1 text-2xl font-bold leading-snug text-slate-950">{title}</h1>
+          <p className="mt-2 text-sm leading-7 text-slate-700">{description}</p>
+          {action && <div className="mt-5">{action}</div>}
         </div>
-        <p className="mb-2 text-sm font-bold text-teal-700">{eyebrow}</p>
-        <h1 className="text-2xl font-black leading-tight text-slate-950 sm:text-3xl">{title}</h1>
-        <p className="mt-3 text-sm leading-7 text-slate-600 sm:text-base">{description}</p>
-
-        <div className="my-7 grid gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-sm text-slate-700">
-          <p className="flex items-center gap-2">
-            <CheckCircle2 aria-hidden size={17} className="text-emerald-600" />
-            لا يعرض الرمز أسماء الطلاب أو بيانات الفصل للعامة.
-          </p>
-          <p className="flex items-center gap-2">
-            <CheckCircle2 aria-hidden size={17} className="text-emerald-600" />
-            امتلاك الرمز وحده لا يمنح أي صلاحية.
-          </p>
-          <p className="flex items-center gap-2">
-            <CheckCircle2 aria-hidden size={17} className="text-emerald-600" />
-            يتم التحقق من الحساب والدور والمدرسة قبل فتح التحضير.
-          </p>
-        </div>
-
-        {action}
-        <p className="mt-6 text-center text-xs leading-6 text-slate-400">
-          إذا وصل إليك هذا الرمز بالخطأ، يمكنك إغلاق الصفحة بأمان.
-        </p>
       </section>
     </main>
   );
@@ -256,7 +226,7 @@ export function QrScanPage() {
               <ErrorState error={error} />
             </div>
             <Link
-              to="/"
+              to="/workspace"
               className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-black text-slate-800 transition hover:bg-slate-50"
             >
               العودة للرئيسية واختيار الفصل يدويًا

@@ -1,4 +1,4 @@
-import { apiRequest } from "@/api/client";
+import { API_BASE_URL, apiRequest } from "@/api/client";
 
 export type WarningType = "UNEXCUSED_FULL_DAY_ABSENCE" | "MORNING_LATE_OCCURRENCES";
 export type WarningLevel = "LEVEL_1" | "LEVEL_2" | "LEVEL_3";
@@ -73,6 +73,8 @@ export interface WarningRow {
   voided_at: string | null;
   voided_by: string | null;
   void_reason: string;
+  academic_year?: string;
+  document_id?: number | null;
 }
 
 export interface WarningDetail extends WarningRow {
@@ -80,6 +82,7 @@ export interface WarningDetail extends WarningRow {
   current_metric_value: number;
   metric_drifted: boolean;
   snapshot: Record<string, number | string>;
+  detail_rows?: Array<{ date: string; weekday: string; arrival_time?: string; late_minutes?: number }>;
 }
 
 export interface Paginated<T> {
@@ -99,6 +102,7 @@ export const getEligibility = (
   params: {
     warning_type?: WarningType | "";
     grade?: number | "";
+    student?: number;
     status?: "due" | "issued" | "all";
     page?: number;
   },
@@ -107,6 +111,7 @@ export const getEligibility = (
   const query = new URLSearchParams();
   if (params.warning_type) query.set("warning_type", params.warning_type);
   if (params.grade) query.set("grade", String(params.grade));
+  if (params.student) query.set("student", String(params.student));
   if (params.status) query.set("status", params.status);
   if (params.page) query.set("page", String(params.page));
   const suffix = query.toString() ? `?${query.toString()}` : "";
@@ -121,8 +126,51 @@ export const issueWarning = (payload: {
   notes?: string;
 }) => apiRequest<WarningRow>("/warnings/issue/", { method: "POST", body: payload });
 
+export interface WarningHistoryFilters {
+  student?: number;
+  warning_type?: WarningType | "";
+  status?: WarningRow["status"] | "";
+  academic_year?: string;
+}
+
+function historyQuery(filters: WarningHistoryFilters, page = 1) {
+  const query = new URLSearchParams();
+  if (filters.student) query.set("student", String(filters.student));
+  if (filters.warning_type) query.set("warning_type", filters.warning_type);
+  if (filters.status) query.set("status", filters.status);
+  if (filters.academic_year) query.set("academic_year", filters.academic_year);
+  if (page > 1) query.set("page", String(page));
+  return query.size ? `?${query}` : "";
+}
+
+export const getWarningHistory = (filters: WarningHistoryFilters, page: number, signal?: AbortSignal) =>
+  apiRequest<Paginated<WarningRow> & { issued_counts?: Partial<Record<WarningType, number>> }>(
+    `/warnings/${historyQuery(filters, page)}`, { signal },
+  );
+
 export const getStudentWarnings = (studentId: number, signal?: AbortSignal) =>
-  apiRequest<Paginated<WarningRow>>(`/warnings/?student=${studentId}`, { signal });
+  getWarningHistory({ student: studentId }, 1, signal);
+
+export async function downloadWarningHistory(filters: WarningHistoryFilters) {
+  const response = await fetch(`${API_BASE_URL}/warnings/export.xlsx${historyQuery(filters)}`, {
+    credentials: "include",
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok || !response.headers.get("Content-Type")?.startsWith(
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  )) {
+    const error: { message?: unknown } | null = await response.json().catch(() => null);
+    throw new Error(typeof error?.message === "string" ? error.message : "تعذّر تنزيل سجل الإنذارات.");
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "student-warnings.xlsx";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
 
 export const getWarningDetail = (warningId: number, signal?: AbortSignal) =>
   apiRequest<WarningDetail>(`/warnings/${warningId}/`, { signal });

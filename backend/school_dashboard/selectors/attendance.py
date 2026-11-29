@@ -16,6 +16,7 @@ from datetime import timedelta
 
 from django.db.models import Count, Exists, OuterRef, Q, Sum
 
+from academics.models import AcademicYearStatus
 from attendance.models import (
     AttendanceMark,
     AttendanceMarkStatus,
@@ -26,6 +27,8 @@ from attendance.models import (
 )
 from devices.models import ArrivalStatus, SchoolArrival
 from excuses.selectors import UNEXCUSED_FULL_DAY_FILTER
+from students.models import EnrollmentStatus, Section, StudentStatus
+from students.services.enrollments import enrollments_on_date
 
 #: أقصى عدد نقاط في مخطط الاتجاه — نطاق أطول يُجمّع أسبوعيًا
 MAX_TREND_POINTS = 62
@@ -300,7 +303,7 @@ def _morning_late_by_section(*, school, date_range, scope=None) -> dict[int, int
     return counts
 
 
-def today_operations(*, school) -> dict:
+def today_operations(*, school, include_daily_preparation=False) -> dict:
     """تشغيل اليوم — يعيد استخدام لوحة متابعة م7 كما هي بلا إعادة عد.
 
     الحصة الحالية تُحسب خادميًا من جدول الأجراس وتوقيت المدرسة (بند 15).
@@ -343,7 +346,8 @@ def today_operations(*, school) -> dict:
         total = summary["total"] if summary else 0
         headline = f"{period['name']} جارية — اعتُمد تحضير {submitted} من {total} فصلًا."
     attendance_date = date_cls.fromisoformat(monitoring["date"])
-    return {
+    school_time = datetime_cls.fromisoformat(monitoring["school_time"])
+    result = {
         "school_time": monitoring["school_time"],
         "date": monitoring["date"],
         "period": period,
@@ -357,13 +361,64 @@ def today_operations(*, school) -> dict:
             school=school,
             attendance_date=attendance_date,
             current_period_sequence=period["sequence"] if period else None,
-            current_time=datetime_cls.fromisoformat(monitoring["school_time"]).time(),
+            current_time=school_time.time(),
         ),
         "daily_attendance": daily_attendance_snapshot(
             school=school, attendance_date=attendance_date
         ),
         # لا حصة جارية: قبل الدوام أو فسحة أو يوم غير دراسي — ليست حالة خطأ
         "has_active_period": period is not None,
+    }
+    if include_daily_preparation:
+        result["daily_preparation"] = _daily_preparation(
+            school=school, now=school_time, has_active_period=period is not None
+        )
+    return result
+
+
+def _daily_preparation(*, school, now: datetime_cls, has_active_period: bool) -> dict:
+    """Sections without any saved session on the school-local date."""
+    if not has_active_period:
+        from attendance.services.admin_preparation import today_schedule
+
+        _, schedule, _ = today_schedule(school, now=now)
+        starts = [
+            time_cls.fromisoformat(period["start_time"])
+            for period in schedule["periods"]
+            if period["is_attendance_period"]
+        ]
+        if not schedule["is_school_day"] or not starts:
+            return {"status": "NO_SCHEDULE", "sections_without_records": []}
+        if now.time() < min(starts):
+            return {"status": "BEFORE_FIRST_PERIOD", "sections_without_records": []}
+
+    day = now.date()
+    active_enrollments = enrollments_on_date(school=school, on_date=day).filter(
+        section_id=OuterRef("pk"),
+        academic_year__status=AcademicYearStatus.ACTIVE,
+        status=EnrollmentStatus.ACTIVE,
+        student__status=StudentStatus.ACTIVE,
+    )
+    today_sessions = AttendanceSession.objects.filter(
+        school=school, attendance_date=day, section_id=OuterRef("pk")
+    )
+    sections = (
+        Section.objects.filter(school=school, is_active=True, grade__is_active=True)
+        .filter(Exists(active_enrollments), ~Exists(today_sessions))
+        .order_by("grade__sequence", "grade__name", "code", "id")
+        .values_list("id", "name", "grade__name", "department")
+    )
+    return {
+        "status": "AVAILABLE",
+        "sections_without_records": [
+            {
+                "section_id": section_id,
+                "section_name": name,
+                "grade_name": grade_name,
+                "department": department,
+            }
+            for section_id, name, grade_name, department in sections
+        ],
     }
 
 

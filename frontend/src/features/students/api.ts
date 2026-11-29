@@ -1,4 +1,4 @@
-import { apiRequest, getCookie } from "@/api/client";
+import { apiRequest } from "@/api/client";
 
 const IMPORT_COMMIT_TIMEOUT_MS = 120_000;
 
@@ -11,6 +11,8 @@ export interface StudentRow {
   student_number: string | null;
   status: string;
   guardian_name: string;
+  guardian_pickup_managed?: boolean;
+  custody_review_required?: boolean;
   grade: { id: number; name: string } | null;
   section: { id: number; name: string; department?: string } | null;
 }
@@ -203,7 +205,11 @@ export interface ImportJob {
   header_row?: number;
   import_format?: "TABULAR" | "NOOR_OFFICIAL_MULTI_SHEET";
   source_sheet_count?: number;
+  source_sheet_names?: string[];
+  workbook_sheet_count?: number | null;
   detected_rows?: number;
+  academic_year?: { id: number; name?: string };
+  created_at?: string;
   column_mapping: Partial<Record<MappingField, number>>;
   suggested_mapping: Partial<Record<MappingField, number | null>> | null;
   total_rows: number;
@@ -252,6 +258,8 @@ export interface PreviewRow {
     grade_name?: string;
     section_name?: string;
     department?: string;
+    source_sheet?: string;
+    source_row?: number;
     national_id_masked?: string;
     possible_duplicate_masks?: string[];
     student_number?: string | null;
@@ -268,6 +276,7 @@ export interface ImportRowCorrection {
   full_name?: string;
   section_id?: number;
   section_code?: string;
+  grade_code?: string;
   department?: string;
 }
 
@@ -409,25 +418,22 @@ export const deleteSection = (id: number) =>
 
 // ---- الاستيراد ----
 
-export async function uploadImportFile(file: File, academicYearId?: number): Promise<ImportJob> {
+export function uploadImportFile(file: File, academicYearId?: number): Promise<ImportJob> {
   const formData = new FormData();
   formData.append("file", file);
   if (academicYearId) formData.append("academic_year_id", String(academicYearId));
-  const response = await fetch("/api/v1/student-imports/", {
+  return apiRequest<ImportJob>("/student-imports/", {
     method: "POST",
-    credentials: "include",
-    headers: { "X-CSRFToken": getCookie("csrftoken") ?? "" },
     body: formData,
+    timeoutMs: IMPORT_COMMIT_TIMEOUT_MS,
   });
-  const body = (await response.json()) as ImportJob & { code?: string; message?: string };
-  if (!response.ok) {
-    throw new Error(body.message ?? "تعذر رفع الملف.");
-  }
-  return body;
 }
 
 export const getImportJob = (jobId: number, signal?: AbortSignal) =>
   apiRequest<ImportJob>(`/student-imports/${jobId}/`, { signal });
+
+export const getImportHistory = (signal?: AbortSignal) =>
+  apiRequest<ImportJob[]>("/student-imports/", { signal });
 
 export const processImportJob = (
   jobId: number,
@@ -510,6 +516,7 @@ export function getInactiveStudents(
     page?: number;
     status?: string;
     missing_last_import?: boolean;
+    import_job_id?: number;
     search?: string;
   },
   signal?: AbortSignal,
@@ -518,6 +525,7 @@ export function getInactiveStudents(
   if (params.page) query.set("page", String(params.page));
   if (params.status) query.set("status", params.status);
   if (params.missing_last_import) query.set("missing_last_import", "1");
+  if (params.import_job_id) query.set("import_job_id", String(params.import_job_id));
   if (params.search) query.set("search", params.search);
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return apiRequest<Paginated<InactiveStudent>>(`/students/inactive/${suffix}`, { signal });

@@ -26,6 +26,10 @@ class StudentLeavePermission(TimestampedModel):
     recipient_id_last4 = models.CharField(
         "آخر أربعة أرقام من هوية المستلم", max_length=4, blank=True, default=""
     )
+    pickup_relation = models.ForeignKey(
+        "parents.GuardianStudentRelation", null=True, blank=True, on_delete=models.SET_NULL,
+    )
+    custody_revision = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     grade_name = models.CharField(max_length=100, blank=True, default="")
     section_name = models.CharField(max_length=50, blank=True, default="")
     status = models.CharField(
@@ -75,6 +79,27 @@ class StudentLeavePermission(TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.student} — {self.leave_date} {self.leave_time}"
+
+
+class GateLeaveNotification(models.Model):
+    leave_permission = models.ForeignKey(
+        StudentLeavePermission, on_delete=models.CASCADE, related_name="gate_notifications"
+    )
+    recipient_membership = models.ForeignKey(
+        "memberships.SchoolMembership", on_delete=models.CASCADE, related_name="gate_notifications"
+    )
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["leave_permission", "recipient_membership"],
+                name="uniq_gate_leave_notification",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.leave_permission_id} → {self.recipient_membership_id}"
 
 
 class StudentGateRelease(TimestampedModel):

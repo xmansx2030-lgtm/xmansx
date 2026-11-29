@@ -342,19 +342,44 @@ describe("referrals (Phase 13)", () => {
     expect(row).toHaveTextContent("ليان المرشدة");
   });
 
-  it("filters the inbox by status through the API", async () => {
+  it("lets the counselor filter the inbox by category and status", async () => {
     const { calls } = mockApi({
       "/auth/me/": { body: roleMe(["COUNSELOR"]) },
       "/referrals/kpis/": { body: KPIS },
-      "/referrals/options/": { body: TEACHER_OPTIONS },
+      "/referrals/options/?purpose=filter": { body: { categories: [{ value: "ACADEMIC", label: "الأداء الدراسي" }] } },
       "/referrals/": { body: LIST },
     });
     renderApp("/referrals");
     await screen.findByTestId("referral-row-7");
     const user = userEvent.setup();
+    const categories = screen.getByTestId("filter-category");
+    await within(categories).findByRole("option", { name: "الأداء الدراسي" });
+    await user.selectOptions(categories, "ACADEMIC");
     await user.selectOptions(screen.getByTestId("filter-status"), "OPEN");
     await screen.findByTestId("referral-row-7");
-    expect(calls.some((call) => call.url.includes("status=OPEN"))).toBe(true);
+    expect(calls.some((call) => call.url.includes("status=OPEN") && call.url.includes("category=ACADEMIC"))).toBe(true);
+  });
+
+  it("opens a linked referral outside the first page and loads the next page", async () => {
+    mockApi({
+      "/auth/me/": { body: roleMe(["VICE_PRINCIPAL"]) },
+      "/referrals/kpis/": { body: KPIS },
+      "/referrals/options/": { body: VICE_OPTIONS },
+      "/referrals/counselors/": { body: { counselors: [], has_counselors: false } },
+      "/referrals/7/": { body: DETAIL },
+      "/referrals/?page=2": { body: { ...LIST, count: 26, previous: "/api/v1/referrals/?page=1" } },
+      "/referrals/": {
+        body: { ...LIST, count: 26, next: "/api/v1/referrals/?page=2", results: [{ ...ROW, id: 8 }] },
+      },
+    });
+    renderApp("/referrals?referral=7");
+    const user = userEvent.setup();
+    const detail = await screen.findByTestId("referral-detail");
+    expect(detail).toHaveTextContent("نام داخل الحصة");
+    expect(await screen.findByTestId("referral-row-8")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "التالي" }));
+    expect(await screen.findByTestId("referral-row-7")).toBeInTheDocument();
+    expect(screen.queryByTestId("referral-detail")).not.toBeInTheDocument();
   });
 
   it("lets the assigned counselor acknowledge from the detail card", async () => {

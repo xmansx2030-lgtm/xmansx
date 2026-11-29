@@ -55,7 +55,7 @@ async function runStaffImport(page: Page, fixtureFile: string) {
   await page.getByRole("button", { name: "رفع الملف" }).click();
   await expect(page.getByText("الخطوة: مطابقة الأعمدة", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "بدء التحليل" }).click();
-  await expect(page.getByRole("tab", { name: /معلمون جدد/ })).toBeVisible({
+  await expect(page.getByRole("tab", { name: /الكل/ })).toBeVisible({
     timeout: 30_000,
   });
   await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
@@ -129,7 +129,7 @@ test("existing multi-school teacher: B imports same mobile → invitation → ac
   await runStaffImport(page, "staff-b.xlsx");
   // النتيجة: حساب جديد واحد (معلم 3) ودعوة واحدة (معلم 1)
   await expect(page.getByTestId("staff-import-result")).toContainText("حسابات جديدة: 1");
-  await expect(page.getByTestId("staff-import-result")).toContainText("دعوات أرسلت: 1");
+  await expect(page.getByTestId("staff-import-result")).toContainText("دعوات أُنشئت داخل المنصة: 1");
   await logout(page);
 
   // المعلم 1 يدخل بكلمته الجديدة (غيرها في الاختبار السابق)
@@ -165,7 +165,7 @@ test("counselor imported as teacher keeps both roles", async ({ page }) => {
   await page.getByTestId("staff-file-input").setInputFiles(resolve(FIXTURES, "staff-c.xlsx"));
   await page.getByRole("button", { name: "رفع الملف" }).click();
   await page.getByRole("button", { name: "بدء التحليل" }).click();
-  await expect(page.getByRole("tab", { name: /معلمون جدد/ })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("tab", { name: "إضافة دور معلم (1)" })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "متابعة إلى التأكيد" }).click();
   await page.getByRole("button", { name: "اعتماد الاستيراد" }).click();
   await expect(page.getByTestId("staff-import-result")).toBeVisible({ timeout: 30_000 });

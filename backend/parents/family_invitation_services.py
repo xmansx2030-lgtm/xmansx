@@ -307,6 +307,12 @@ def create_invitation(*, school, membership, data, request=None):
             mobile = data["mobile"]
             if any(student.mobile_key != mobile for student in students):
                 raise invalid()
+            if any(student.custody_revision for student in students):
+                raise ApiError(
+                    "CUSTODY_REVIEW_REQUIRED",
+                    "تتطلب صلاحيات أحد الطلاب مراجعة الحضانة قبل إرسال الدعوة.",
+                    status_code=409,
+                )
             if blocked_student_ids(school=school, students=students):
                 raise invalid()
             previous = (

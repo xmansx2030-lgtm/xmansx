@@ -50,6 +50,8 @@ def child_header(relation, *, today=None):
     )
     return {
         "relation_id": relation.id,
+        "can_submit": relation.can_submit,
+        "receive_notifications": relation.receive_notifications,
         "school": {"id": relation.school_id, "name": relation.school.name},
         "status": relation.status,
         "student": {
@@ -150,23 +152,12 @@ def summary_payload(
     }
 
 
-def child_day(relation, day=None):
+def _child_day_sessions(relation, day, *, today, years):
     school, student = relation.school, relation.student
-    today = school_today(school)
-    day = day or today
     summary = DailyAttendanceSummary.objects.filter(
         school=school, student=student, attendance_date=day
     ).first()
     context = AttendanceDayContext.objects.filter(school=school, attendance_date=day).first()
-    snapshot = (
-        context.schedule_snapshot
-        if context
-        else (build_day_schedule_snapshot(school, day) if day == today else {"periods": []})
-    )
-    scheduled_count = sum(p.get("is_attendance_period", True) for p in snapshot.get("periods", []))
-    periods = {
-        p["sequence"]: p for p in snapshot.get("periods", []) if p.get("is_attendance_period", True)
-    }
     enrollments = list(
         enrollments_on_date(school=school, on_date=day)
         .filter(student=student)
@@ -196,7 +187,7 @@ def child_day(relation, day=None):
     year_id = _year_on(
         day,
         today=today,
-        years=_school_years(school),
+        years=years,
         summary=summary,
         context=context,
         recorded_years={session.academic_year_id for session in candidates},
@@ -208,6 +199,38 @@ def child_day(relation, day=None):
         for session in candidates
         if session.academic_year_id == year_id and session.section_id == section_id
     ]
+    return summary, context, sessions
+
+
+def first_partial_absence_day(relation, dates):
+    """Use the same approved sessions as the parent's attendance page."""
+    today = school_today(relation.school)
+    years = _school_years(relation.school)
+    for day in sorted(dates):
+        _, _, sessions = _child_day_sessions(relation, day, today=today, years=years)
+        approved = [session for session in sessions if session.status == "SUBMITTED"]
+        absent = sum(bool(session.marks.all()) for session in approved)
+        if 0 < absent < len(approved):
+            return day
+    return None
+
+
+def child_day(relation, day=None):
+    school, student = relation.school, relation.student
+    today = school_today(school)
+    day = day or today
+    summary, context, sessions = _child_day_sessions(
+        relation, day, today=today, years=_school_years(school),
+    )
+    snapshot = (
+        context.schedule_snapshot
+        if context
+        else (build_day_schedule_snapshot(school, day) if day == today else {"periods": []})
+    )
+    scheduled_count = sum(p.get("is_attendance_period", True) for p in snapshot.get("periods", []))
+    periods = {
+        p["sequence"]: p for p in snapshot.get("periods", []) if p.get("is_attendance_period", True)
+    }
     sessions_by_period = {s.period_sequence: s for s in sessions}
     for session in sessions:
         periods.setdefault(session.period_sequence, session.bell_period_snapshot)
@@ -230,11 +253,7 @@ def child_day(relation, day=None):
         start = source.get("start_time", source.get("start"))
         end = source.get("end_time", source.get("end"))
         if session and session.status == "SUBMITTED":
-            status = (
-                "ABSENT"
-                if any(mark.student_id == student.id for mark in session.marks.all())
-                else "PRESENT"
-            )
+            status = "ABSENT" if session.marks.all() else "PRESENT"
         elif session:
             status = "IN_PROGRESS"
         elif day > today or (day == today and start and now.strftime("%H:%M") < start[:5]):

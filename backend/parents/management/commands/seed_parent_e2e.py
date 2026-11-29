@@ -264,6 +264,19 @@ class Command(BaseCommand):
                     "section_id": section.id,
                 }
                 if index == 1:
+                    deputy = User.objects.create_user(
+                        mobile=f"+966551800{slot + 4:03d}",
+                        password=password,
+                        first_name="وكيل",
+                        last_name="اختبار الأسرة",
+                    )
+                    deputy_membership = SchoolMembership.objects.create(
+                        school=school, user=deputy, status="ACTIVE"
+                    )
+                    SchoolMembershipRole.objects.create(
+                        membership=deputy_membership, role="VICE_PRINCIPAL"
+                    )
+                    entry["deputy_mobile"] = deputy.mobile
                     employee_membership = SchoolMembership.objects.create(
                         school=school, user=employee, status="ACTIVE"
                     )

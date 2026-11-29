@@ -1,6 +1,6 @@
 """اعتماد استيراد المعلمين — ذري، Idempotent، محمي من stale، وآمن للسباقات.
 
-- جديد: User (رقم الجوال المحلي كلمة أولية + must_change_password) + عضوية ACTIVE
+- جديد: User (كلمة مؤقتة عشوائية + must_change_password) + عضوية ACTIVE
   + دور TEACHER + StaffProfile. الكلمة تعاد مرة واحدة في الاستجابة فقط —
   لا تخزن plaintext في Job/staging/audit/logs إطلاقًا.
 - موجود عالميًا: إعادة استخدام User + عضوية INVITED + دور TEACHER + Profile —
@@ -9,6 +9,8 @@
   الموجود والتحول لمسار الدعوة.
 """
 
+from secrets import token_urlsafe
+
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -16,6 +18,7 @@ from accounts.models import User
 from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
+from common.excel_security import EMPTY_FILE_MESSAGE
 from memberships.models import (
     MembershipStatus,
     SchoolMembership,
@@ -23,35 +26,49 @@ from memberships.models import (
     SchoolRole,
 )
 from staff.models import StaffImportJob, StaffImportStatus, StaffProfile, StaffSource
-from staff.services.credentials import initial_password_from_mobile
-from staff.services.imports.pipeline import categorize_rows
+from staff.services.imports.pipeline import (
+    categorize_rows,
+    error_message_for,
+    normalized_staged_rows,
+    store_preview,
+)
 
 _APPLY = {"NEW", "EXISTING_USER_INVITE", "ADD_TEACHER_ROLE", "PROFILE_UPDATE"}
+_NEEDS_REVIEW = {"ERROR", "DUPLICATE_IN_FILE", "NEEDS_MANUAL_ACTION"}
+_STALE_MESSAGE = "تغيرت بيانات الموظفين منذ إنشاء المعاينة. راجع المعاينة المحدثة ثم أعد الاعتماد."
 
 
-def commit_import(*, job_id: int, actor, request=None) -> tuple[StaffImportJob, list[dict]]:
+def commit_import(
+    *, job_id: int, actor, request=None, preview_revision: int | None = None
+) -> tuple[StaffImportJob, list[dict]]:
     """الكتابات (فشل/تحديث معاينة) تثبت داخل الـ transaction والخطأ يرفع بعدها."""
-    with transaction.atomic():
-        job, credentials, deferred_error = _commit_locked(
-            job_id=job_id, actor=actor, request=request
-        )
+    for attempt in range(2):
+        try:
+            with transaction.atomic():
+                job, credentials, deferred_error = _commit_locked(
+                    job_id=job_id, actor=actor, request=request, preview_revision=preview_revision
+                )
+            break
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.__cause__, "diag", None), "constraint_name", None)
+            if constraint != "uniq_employee_number_per_school":
+                raise
+            if attempt:
+                raise ApiError("STAFF_IMPORT_PREVIEW_STALE", _STALE_MESSAGE, 409) from exc
     if deferred_error is not None:
         raise deferred_error
     return job, credentials
 
 
-def _rows_to_normalized(rows) -> list[dict]:
-    normalized = []
-    for row in rows:
-        data = dict(row.data)
-        data["row_number"] = row.row_number
-        data["mobile"] = row.mobile
-        data["errors"] = list(row.error_codes)
-        normalized.append(data)
-    return normalized
-
-
-def _commit_locked(*, job_id: int, actor, request=None):
+def _commit_locked(*, job_id: int, actor, request, preview_revision):
+    metadata = StaffImportJob.objects.values("school_id", "summary").get(id=job_id)
+    source_id = metadata["summary"].get("source_import_id")
+    source = None
+    if source_id:
+        # Lock the original first, matching the order used when staging corrections.
+        source = StaffImportJob.objects.select_for_update().get(
+            id=source_id, school_id=metadata["school_id"]
+        )
     job = (
         StaffImportJob.objects.select_for_update()
         .select_related("school")
@@ -66,29 +83,30 @@ def _commit_locked(*, job_id: int, actor, request=None):
         raise ApiError("IMPORT_ALREADY_RUNNING", "الاستيراد قيد التنفيذ حالياً.", 409)
     if job.status != StaffImportStatus.READY_FOR_REVIEW:
         raise ApiError("IMPORT_NOT_READY", "الاستيراد غير جاهز للاعتماد.", 409)
+    if preview_revision is not None and preview_revision != job.summary.get("preview_revision", 0):
+        raise ApiError("STAFF_IMPORT_PREVIEW_STALE", _STALE_MESSAGE, 409)
 
     staged = list(job.rows.all())
-    stored_statuses = {row.row_number: row.status for row in staged}
+    if not staged:
+        raise ApiError("IMPORT_EMPTY_FILE", EMPTY_FILE_MESSAGE, 409)
 
-    result = categorize_rows(job.school, _rows_to_normalized(staged))
+    result = categorize_rows(job.school, normalized_staged_rows(staged))
     fresh_by_number = {r["row_number"]: r for r in result["rows"]}
     stale = any(
-        fresh_by_number[num]["status"] != status for num, status in stored_statuses.items()
+        fresh_by_number[row.row_number]["status"] != row.status
+        or fresh_by_number[row.row_number].get("membership_status")
+        != row.data.get("membership_status")
+        or fresh_by_number[row.row_number]["errors"] != row.error_codes
+        for row in staged
     )
     if stale:
-        for row in staged:
-            fresh = fresh_by_number[row.row_number]
-            row.status = fresh["status"]
-            row.data = {
-                k: v for k, v in fresh.items()
-                if k not in ("mobile", "errors", "row_number")
-            }
-            row.save(update_fields=["status", "data"])
-        job.summary = {**job.summary, **result["summary"]}
-        job.save(update_fields=["summary", "updated_at"])
+        job.summary = {
+            **job.summary, "preview_revision": job.summary.get("preview_revision", 0) + 1,
+        }
+        store_preview(job, result, staged)
         return job, [], ApiError(
             "STAFF_IMPORT_PREVIEW_STALE",
-            "تغيرت بيانات الموظفين منذ إنشاء المعاينة. راجع المعاينة المحدثة ثم أعد الاعتماد.",
+            _STALE_MESSAGE,
             409,
         )
 
@@ -119,9 +137,21 @@ def _commit_locked(*, job_id: int, actor, request=None):
             job.save(update_fields=["status", "error_code", "updated_at"])
             return job, [], exc
 
+    applied_rows = 0
+    review_rows = []
     for row in result["rows"]:
         if row["status"] not in _APPLY:
+            if row["status"] in _NEEDS_REVIEW:
+                # Keep the position and reason only after the original file and staging are deleted.
+                review_rows.append({
+                    "row_number": row["row_number"],
+                    "status": row["status"],
+                    "data": {"membership_status": row.get("membership_status")},
+                    "error_codes": row["errors"],
+                    "error_message": error_message_for(row["errors"]),
+                })
             continue
+        applied_rows += 1
         if row["status"] == "NEW":
             _apply_new(job, row, credentials, counts, actor, request)
         elif row["status"] == "EXISTING_USER_INVITE":
@@ -133,13 +163,24 @@ def _commit_locked(*, job_id: int, actor, request=None):
     job.committed_at = timezone.now()
     job.new_user_rows = counts["created"]
     job.existing_user_rows = counts["invited"]
-    job.summary = {**result["summary"], **counts}  # لا كلمات مرور هنا
+    job.error_code = ""
+    job.summary = {
+        **job.summary, **result["summary"], **counts,
+        "applied_rows": applied_rows, "review_rows": review_rows,
+    }
     job.save(
         update_fields=[
             "status", "committed_at", "new_user_rows", "existing_user_rows",
-            "summary", "updated_at",
+            "summary", "error_code", "updated_at",
         ]
     )
+    if source is not None:
+        corrected = set(source.summary.get("corrected_rows", []))
+        corrected.update(row["row_number"] for row in result["rows"]
+                         if row["status"] not in _NEEDS_REVIEW)
+        source.summary = {**source.summary, "corrected_rows": sorted(corrected)}
+        source.summary.pop("correction_job_id", None)
+        source.save(update_fields=["summary", "updated_at"])
     record_event(
         AuditAction.STAFF_IMPORT_COMMITTED,
         request=request, actor=actor, school=job.school,
@@ -196,9 +237,7 @@ def _ensure_profile(job, membership, row, counts, actor, request, created_member
 
 
 def _apply_new(job, row, credentials, counts, actor, request):
-    # مطلب تشغيلي: المعلم يدخل أول مرة برقم جواله المحلي نفسه، ثم تمنعه
-    # بوابة must_change_password من استخدام المنصة حتى يختار كلمة جديدة قوية.
-    temp_password = initial_password_from_mobile(row["mobile"])
+    temp_password = token_urlsafe(18)
     try:
         with transaction.atomic():  # savepoint لالتقاط سباق UNIQUE(mobile)
             user = User.objects.create_user(
@@ -222,6 +261,7 @@ def _apply_new(job, row, credentials, counts, actor, request):
         {
             "name": row["full_name"],
             "mobile_masked": row["mobile_masked"],
+            "row_number": row["row_number"],
             "temporary_password": temp_password,  # يعاد في الاستجابة فقط — لا يخزن
         }
     )

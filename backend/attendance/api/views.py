@@ -1,6 +1,6 @@
 """واجهات الحضور — TEACHER أساسًا، والتصحيح الإداري للوكيل/المدير.
 
-can_edit المحسوب هنا للواجهة فقط — الإنفاذ الحقيقي في الخدمة.
+حالة التعديل المعروضة مشتقة من مهلة التصحيح التي تفرضها الخدمة.
 """
 
 from django.conf import settings
@@ -81,16 +81,15 @@ def _teacher_membership(request: Request):
     return request.membership
 
 
-def _can_edit(session: AttendanceSession, request: Request) -> bool:
-    if session.status != AttendanceSessionStatus.SUBMITTED:
-        return True
-    if set(request.school_roles) & set(sessions_service.ADMIN_CORRECTION_ROLES):
-        return True
-    if session.submitted_by_membership_id != request.membership.id:
-        return False
-    settings_obj = get_or_create_settings(school=request.school)
-    elapsed = (dj_timezone.now() - session.submitted_at).total_seconds() / 60
-    return elapsed <= settings_obj.attendance_edit_window_minutes
+def _session_payload(session: AttendanceSession, roster: list[dict], request: Request) -> dict:
+    edit_deadline = None
+    can_edit = session.status != AttendanceSessionStatus.SUBMITTED or bool(
+        sessions_service.ADMIN_CORRECTION_ROLES.intersection(request.school_roles)
+    )
+    if not can_edit and session.submitted_by_membership_id == request.membership.id:
+        edit_deadline = sessions_service.teacher_edit_deadline(session, school=request.school)
+        can_edit = dj_timezone.now() <= edit_deadline
+    return serialize_session(session, roster, can_edit=can_edit, edit_deadline=edit_deadline)
 
 
 class CurrentPeriodView(SchoolScopedAPIView):
@@ -202,11 +201,7 @@ class AttendanceSectionPreviewView(SchoolScopedAPIView):
                 academic_year=year,
             )
             existing = _load_session(request, existing.id)
-            serialized = serialize_session(
-                existing,
-                roster,
-                can_edit=_can_edit(existing, request),
-            )
+            serialized = _session_payload(existing, roster, request)
             students_count = len(roster)
         else:
             students_count = section.enrollments.filter(
@@ -275,7 +270,7 @@ class AdministrativeStartView(SchoolScopedAPIView):
         )
         session = _load_session(request, session.id)
         return Response(
-            serialize_session(session, roster, can_edit=_can_edit(session, request)),
+            _session_payload(session, roster, request),
             status=http_status.HTTP_200_OK if resumed else http_status.HTTP_201_CREATED,
         )
 
@@ -303,7 +298,7 @@ class StartSessionView(SchoolScopedAPIView):
         )
         session = _load_session(request, session.id)
         return Response(
-            serialize_session(session, roster, can_edit=_can_edit(session, request)),
+            _session_payload(session, roster, request),
             status=http_status.HTTP_200_OK if resumed else http_status.HTTP_201_CREATED,
         )
 
@@ -366,7 +361,7 @@ class SessionDetailView(SchoolScopedAPIView):
             academic_year=session.academic_year,
         )
         return Response(
-            serialize_session(session, roster, can_edit=_can_edit(session, request))
+            _session_payload(session, roster, request)
         )
 
     @extend_schema(request=EditSessionSerializer, responses=SessionSerializer)
@@ -391,7 +386,7 @@ class SessionDetailView(SchoolScopedAPIView):
             academic_year=session.academic_year,
         )
         return Response(
-            serialize_session(session, roster, can_edit=_can_edit(session, request))
+            _session_payload(session, roster, request)
         )
 
 
@@ -443,7 +438,7 @@ class AdministrativeSubmitView(SchoolScopedAPIView):
         roster = sessions_service.get_roster(
             school=request.school, section=session.section, academic_year=session.academic_year,
         )
-        return Response(serialize_session(session, roster, can_edit=_can_edit(session, request)))
+        return Response(_session_payload(session, roster, request))
 
 
 class SubmitSessionView(SchoolScopedAPIView):
@@ -471,7 +466,7 @@ class SubmitSessionView(SchoolScopedAPIView):
             academic_year=session.academic_year,
         )
         return Response(
-            serialize_session(session, roster, can_edit=_can_edit(session, request))
+            _session_payload(session, roster, request)
         )
 
 

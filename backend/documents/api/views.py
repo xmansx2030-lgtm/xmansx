@@ -168,7 +168,7 @@ class DocumentPreviewView(SchoolScopedAPIView):
             from_date=from_date,
             to_date=to_date,
         )
-        existing = GeneratedDocument.objects.filter(
+        existing = warning is not None and GeneratedDocument.objects.filter(
             school=request.school,
             student=student,
             document_type=document_type,

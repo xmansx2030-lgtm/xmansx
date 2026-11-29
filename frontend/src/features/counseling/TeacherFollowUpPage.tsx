@@ -1,14 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  CalendarDays,
-  CheckCircle2,
-  ClipboardCheck,
-  Clock3,
-  MessageSquareReply,
-  Send,
-  UserRound,
-} from "lucide-react";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CalendarDays, CheckCircle2, ClipboardCheck, Clock3, MessageSquareReply, Send, UserRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { adaptivePollingInterval, POLLING } from "@/app/polling";
 import { Button } from "@/components/Button";
@@ -17,20 +9,15 @@ import { ErrorState } from "@/components/ErrorState";
 import { PageHeader } from "@/components/PageHeader";
 import { Spinner } from "@/components/Spinner";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
-import {
-  IMPROVEMENT_LABELS,
-  type TeacherImprovement,
-  getMyFollowUpRequests,
-  respondToFollowUp,
-} from "@/features/counseling/api";
+import { IMPROVEMENT_LABELS, type TeacherImprovement, getMyFollowUpRequests, respondToFollowUp } from "@/features/counseling/api";
 import { useActiveSchoolId } from "@/features/settings/hooks";
 import { roleLabel } from "@/utils/roles";
 
 const IMPROVEMENTS = Object.keys(IMPROVEMENT_LABELS) as TeacherImprovement[];
 const teacherAttentionPollInterval = adaptivePollingInterval(POLLING.teacherAttention);
+const dueDate = new Intl.DateTimeFormat("ar-SA-u-ca-gregory", { dateStyle: "medium", timeZone: "UTC" });
+type RequestFilter = "all" | "pending" | "answered";
 
-/** صندوق المعلم — طلباته هو فقط: الطالب والسؤال وردّه.
- *  لا يعرض الحالة ولا جلساتها ولا ردود الزملاء (البنود 68-71). */
 export function TeacherFollowUpPage() {
   const schoolId = useActiveSchoolId();
   const me = useMe();
@@ -39,10 +26,13 @@ export function TeacherFollowUpPage() {
   const [openId, setOpenId] = useState<number | null>(null);
   const [observation, setObservation] = useState("");
   const [improvement, setImprovement] = useState<TeacherImprovement>("IMPROVED");
-  const [error, setError] = useState<unknown>(null);
+  const [sentId, setSentId] = useState<number | null>(null);
+  const [filter, setFilter] = useState<RequestFilter>("all");
+  const observationInput = useRef<HTMLTextAreaElement>(null);
+  const queryKey = schoolScopedKey(schoolId, "my-follow-up-requests");
 
   const requests = useQuery({
-    queryKey: schoolScopedKey(schoolId, "my-follow-up-requests"),
+    queryKey,
     queryFn: ({ signal }) => getMyFollowUpRequests(signal),
     enabled: schoolId > 0,
     refetchInterval: teacherAttentionPollInterval,
@@ -50,166 +40,165 @@ export function TeacherFollowUpPage() {
     refetchOnWindowFocus: "always",
   });
 
-  const submit = async (requestId: number) => {
-    try {
-      await respondToFollowUp(requestId, {
-        observation,
-        improvement_status: improvement,
-      });
+  const response = useMutation({
+    mutationFn: (requestId: number) => respondToFollowUp(requestId, { observation, improvement_status: improvement }),
+    onSuccess: async (_result, requestId) => {
+      await queryClient.invalidateQueries({ queryKey });
       setOpenId(null);
       setObservation("");
-      setError(null);
-      await queryClient.invalidateQueries({
-        queryKey: schoolScopedKey(schoolId, "my-follow-up-requests"),
-      });
-    } catch (err) {
-      setError(err);
-    }
-  };
+      setSentId(requestId);
+      document.getElementById(`follow-up-title-${requestId}`)?.focus();
+    },
+  });
 
-  const closeComposer = () => {
-    setOpenId(null);
+  useEffect(() => {
+    if (openId !== null) observationInput.current?.focus();
+  }, [openId]);
+
+  function openComposer(requestId: number) {
     setObservation("");
     setImprovement("IMPROVED");
-    setError(null);
-  };
-
-  const openComposer = (requestId: number) => {
+    setSentId(null);
+    response.reset();
     setOpenId(requestId);
-    setObservation("");
-    setImprovement("IMPROVED");
-    setError(null);
-  };
+  }
 
-  if (requests.isPending) return <Spinner />;
-  if (requests.isError) return <ErrorState error={requests.error} />;
+  function closeComposer(requestId: number) {
+    setOpenId(null);
+    response.reset();
+    requestAnimationFrame(() => document.getElementById(`follow-up-trigger-${requestId}`)?.focus());
+  }
 
   const rows = requests.data ?? [];
-  const pendingCount = rows.filter((row) => !row.response && row.status !== "CANCELLED").length;
-  const answeredCount = rows.filter((row) => row.response).length;
+  const pending = rows.filter((row) => !row.response && row.status !== "CANCELLED");
+  const answered = rows.filter((row) => row.response);
+  const requestsByFilter = {
+    all: [...pending, ...rows.filter((row) => row.response || row.status === "CANCELLED")],
+    pending,
+    answered,
+  };
+  const visibleRows = requestsByFilter[filter];
+  const observationLength = [...observation.trim()].length;
+  const canSendObservation = observationLength > 0 && observationLength <= 2000;
+  const filters = [
+    { id: "all", label: "كل الطلبات", icon: ClipboardCheck },
+    { id: "pending", label: "بانتظار ردك", icon: Clock3 },
+    { id: "answered", label: "تم الرد", icon: CheckCircle2 },
+  ] as const;
+  const counselor = roleLabel("COUNSELOR", schoolType);
 
   return (
-    <div className="ds-page" data-testid="teacher-follow-ups">
-      <PageHeader icon={MessageSquareReply} eyebrow={`مساحة ${roleLabel("TEACHER", schoolType)}`} title="طلبات المتابعة" description={`طلبات ملاحظة عن ${schoolType === "GIRLS" ? "طالباتك" : "طلابك"} من ${roleLabel("COUNSELOR", schoolType)}؛ ملاحظتك المهنية تصل إلى ملف المتابعة مباشرة.`} tone="teacher" badge={`${pendingCount} بانتظار ردك`} />
-
-      {error != null && <ErrorState error={error} />}
-
-      {rows.length === 0 ? (
-        <EmptyState title="لا توجد طلبات متابعة حاليًا" description="ستظهر هنا الطلبات المرسلة لك من المرشد، مع السؤال والموعد المحدد للرد." icon={ClipboardCheck} testId="no-requests" />
-      ) : (
-        <>
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label="ملخص طلبات المتابعة">
-            <div className="rounded-2xl border border-amber-100 bg-amber-50/70 p-4">
-              <Clock3 aria-hidden size={20} className="mb-3 text-amber-600" />
-              <p className="text-2xl font-black text-slate-900">{pendingCount}</p>
-              <p className="text-sm font-medium text-slate-600">بانتظار ملاحظتك</p>
-            </div>
-            <div className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-4">
-              <CheckCircle2 aria-hidden size={20} className="mb-3 text-emerald-600" />
-              <p className="text-2xl font-black text-slate-900">{answeredCount}</p>
-              <p className="text-sm font-medium text-slate-600">تم الرد عليها</p>
-            </div>
-            <div className="col-span-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:col-span-1">
-              <ClipboardCheck aria-hidden size={20} className="mb-3 text-slate-500" />
-              <p className="text-2xl font-black text-slate-900">{rows.length}</p>
-              <p className="text-sm font-medium text-slate-600">إجمالي الطلبات</p>
-            </div>
-          </section>
-
-          <ul className="grid gap-4">
-            {rows.map((row) => (
-              <li key={row.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:border-slate-300 hover:shadow-md" data-testid={`follow-up-${row.id}`}>
-                <div className="space-y-4 p-4 sm:p-5">
-                  <div className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-start">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700">
-                        <UserRound aria-hidden size={21} />
+    <div className="ds-page teacher-care" data-testid="teacher-follow-ups">
+      <PageHeader icon={MessageSquareReply} eyebrow={`مساحة ${roleLabel("TEACHER", schoolType)}`} title="طلبات المتابعة" description={`راجع طلبات ${counselor} وأرسل ملاحظاتك إلى ملف المتابعة.`} tone="teacher" />
+      <div className="teacher-care-live" role="status">{sentId !== null && <p className="teacher-care-success"><CheckCircle2 aria-hidden size={18} className="shrink-0" />أُرسلت ملاحظتك إلى ملف المتابعة.</p>}</div>
+      {requests.isPending && <Spinner label="جارٍ تحميل طلبات المتابعة..." />}
+      {requests.isError && <div className="teacher-panel space-y-3 p-4"><ErrorState error={requests.error} /><Button variant="secondary" onClick={() => void requests.refetch()}>إعادة المحاولة</Button></div>}
+      {requests.isSuccess && rows.length === 0 && (
+        <EmptyState title="لا توجد طلبات متابعة حاليًا" description="ستظهر هنا الطلبات المرسلة لك مع السؤال والموعد المحدد للرد." icon={ClipboardCheck} testId="no-requests" />
+      )}
+      {rows.length > 0 && <>
+        <div className="teacher-queue-filters" role="group" aria-label="تصفية طلبات المتابعة">
+          {filters.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="teacher-queue-filter"
+              aria-pressed={filter === id}
+              disabled={response.isPending}
+              onClick={() => setFilter(id)}
+            >
+              <Icon aria-hidden size={17} />
+              <span>{label}</span>
+              <strong>{requestsByFilter[id].length}</strong>
+            </button>
+          ))}
+        </div>
+        {visibleRows.length === 0 && <EmptyState
+          title={filter === "pending" ? "لا توجد طلبات بانتظار ردك" : "لا توجد طلبات تم الرد عليها"}
+          description={filter === "pending" ? "تظهر الطلبات الجديدة هنا عند وصولها." : "تظهر الملاحظات هنا بعد إرسالها."}
+          action={<Button variant="secondary" onClick={() => setFilter("all")}>عرض كل الطلبات</Button>}
+          icon={ClipboardCheck}
+          compact
+        />}
+        {visibleRows.length > 0 && <ul className="teacher-request-list" aria-label="طلبات المتابعة">
+          {visibleRows.map((row) => (
+            <li key={row.id} className="teacher-panel teacher-request-card" data-pending={!row.response && row.status !== "CANCELLED"} data-testid={`follow-up-${row.id}`}>
+              <div className="teacher-care-section-heading flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="teacher-care-avatar"><UserRound aria-hidden size={19} /></span>
+                  <div className="min-w-0">
+                    <h2 id={`follow-up-title-${row.id}`} tabIndex={-1} className="break-words font-bold text-slate-900">{row.student_name}</h2>
+                    <p className="mt-0.5 text-xs text-slate-600">طلب من {row.requested_by_name ?? counselor}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="teacher-status">{row.request_type_label}</span>
+                  <span className={`teacher-request-state ${row.response ? "bg-emerald-100 text-emerald-800" : row.status === "CANCELLED" ? "bg-slate-200 text-slate-700" : "bg-amber-100 text-amber-900"}`}>{row.status_label}</span>
+                </div>
+              </div>
+              <div className="teacher-care-panel-body space-y-4">
+                <div className="teacher-request-question">
+                  <div>
+                    <p className="text-xs font-bold text-slate-600">المطلوب ملاحظته</p>
+                    <p className="mt-1 break-words text-base leading-7 text-slate-900">{row.question}</p>
+                  </div>
+                  {row.due_date && <p className="teacher-request-date"><CalendarDays aria-hidden size={16} />موعد الرد <time dateTime={row.due_date}>{dueDate.format(new Date(row.due_date))}</time></p>}
+                </div>
+                {row.response ? (
+                  <div className="teacher-request-response" data-testid={`my-response-${row.id}`}>
+                    <p className="mb-1 flex items-center gap-2 text-xs font-bold text-emerald-800"><CheckCircle2 aria-hidden size={16} />ملاحظتك المرسلة</p>
+                    <p className="break-words leading-6 text-slate-800">{row.response.observation}</p>
+                    <p className="mt-2 text-sm font-bold text-slate-700">التقييم · {row.response.improvement_status_label}</p>
+                  </div>
+                ) : openId === row.id ? (
+                  <form className="teacher-request-compose teacher-care-fields" onSubmit={(event) => {
+                    event.preventDefault();
+                    if (canSendObservation && !response.isPending) response.mutate(row.id);
+                  }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-sm font-bold text-slate-900" htmlFor={`observation-${row.id}`}>ملاحظتك المهنية</label>
+                      <span className={`text-xs ${observationLength > 2000 ? "font-bold text-red-700" : "text-slate-600"}`} id={`observation-limit-${row.id}`}>
+                        {observationLength > 2000 ? "الحد الأقصى 2000 حرف" : <bdi dir="ltr">{observationLength} / 2000</bdi>}
                       </span>
-                      <div className="min-w-0">
-                        <p className="break-words font-bold text-slate-900">{row.student_name}</p>
-                        <p className="mt-0.5 text-xs text-slate-500">طلب من {row.requested_by_name ?? roleLabel("COUNSELOR", schoolType)}</p>
+                    </div>
+                    <textarea
+                      id={`observation-${row.id}`}
+                      ref={observationInput}
+                      data-testid="response-observation"
+                      value={observation}
+                      onChange={(event) => setObservation(event.target.value)}
+                      rows={4}
+                      required
+                      aria-describedby={`observation-limit-${row.id}`}
+                      aria-invalid={observationLength > 2000 || undefined}
+                      readOnly={response.isPending}
+                      placeholder="مثال: شارك في النشاط الجماعي وأكمل المهمة المطلوبة"
+                      className="w-full"
+                    />
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                      <label className="grid w-full min-w-0 gap-1 text-sm font-bold text-slate-700 sm:w-48">
+                        التقييم
+                        <select data-testid="response-improvement" value={improvement} onChange={(event) => setImprovement(event.target.value as TeacherImprovement)} disabled={response.isPending}>
+                          {IMPROVEMENTS.map((value) => <option key={value} value={value}>{IMPROVEMENT_LABELS[value]}</option>)}
+                        </select>
+                      </label>
+                      <div className="teacher-request-actions">
+                        <Button type="submit" data-testid="submit-response" disabled={!canSendObservation} loading={response.isPending} loadingLabel="جارٍ إرسال الملاحظة..."><Send aria-hidden size={16} />إرسال الملاحظة</Button>
+                        <Button variant="ghost" onClick={() => closeComposer(row.id)} disabled={response.isPending} data-testid="cancel-response">إلغاء</Button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 font-bold text-slate-600">{row.request_type_label}</span>
-                      <span className={`rounded-full px-2.5 py-1 font-bold ${row.response ? "bg-emerald-100 text-emerald-800" : row.status === "CANCELLED" ? "bg-slate-100 text-slate-600" : "bg-amber-100 text-amber-900"}`}>{row.status_label}</span>
-                    </div>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 p-4">
-                    <p className="text-xs font-bold text-slate-500">المطلوب ملاحظته</p>
-                    <p className="mt-1.5 text-sm font-medium leading-6 text-slate-800">{row.question}</p>
-                    {row.due_date && <p className="mt-3 inline-flex items-center gap-1.5 text-xs text-slate-500"><CalendarDays aria-hidden size={14} />موعد الرد: {row.due_date}</p>}
-                  </div>
-
-              {row.response ? (
-                <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 text-sm" data-testid={`my-response-${row.id}`}>
-                  <p className="mb-1 text-xs font-bold text-emerald-700">ملاحظتك المرسلة</p>
-                  <p className="leading-6 text-slate-800">{row.response.observation}</p>
-                  <p className="mt-2 text-xs font-bold text-slate-600">التقييم: {row.response.improvement_status_label}</p>
-                </div>
-              ) : openId === row.id ? (
-                <div className="space-y-3 rounded-xl border border-teal-100 bg-teal-50/40 p-4">
-                  <label className="block text-sm font-bold text-slate-700" htmlFor={`observation-${row.id}`}>
-                    ملاحظتك المهنية
-                  </label>
-                  <textarea
-                    id={`observation-${row.id}`}
-                    data-testid="response-observation"
-                    value={observation}
-                    onChange={(event) => setObservation(event.target.value)}
-                    rows={4}
-                    placeholder="اكتب ما لاحظته داخل الفصل بوضوح واختصار..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10"
-                  />
-                  <div className="flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-end">
-                    <label className="flex w-full min-w-0 flex-col gap-1 text-sm font-bold text-slate-700 sm:w-auto sm:min-w-48">
-                      التقييم
-                      <select
-                        data-testid="response-improvement"
-                        value={improvement}
-                        onChange={(event) =>
-                          setImprovement(event.target.value as TeacherImprovement)
-                        }
-                        className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 py-2 font-normal outline-none focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10"
-                      >
-                        {IMPROVEMENTS.map((value) => (
-                          <option key={value} value={value}>
-                            {IMPROVEMENT_LABELS[value]}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="grid gap-2 sm:flex">
-                      <Button variant="secondary" className="w-full justify-center sm:w-auto" onClick={closeComposer} data-testid="cancel-response">إلغاء</Button>
-                      <Button
-                        className="w-full justify-center sm:w-auto"
-                        data-testid="submit-response"
-                        disabled={observation.trim().length === 0}
-                        onClick={() => submit(row.id)}
-                      >
-                        <Send aria-hidden size={16} />
-                        إرسال الملاحظة
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                row.status !== "CANCELLED" && <button
-                  type="button"
-                  data-testid={`respond-${row.id}`}
-                  onClick={() => openComposer(row.id)}
-                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white shadow-sm transition hover:-translate-y-0.5 hover:bg-slate-800 sm:w-auto"
-                >
-                  <MessageSquareReply aria-hidden size={16} />
-                  إضافة ملاحظتي
-                </button>
-              )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+                    {response.isError && <ErrorState error={response.error} />}
+                  </form>
+                ) : row.status !== "CANCELLED" && (
+                  <Button id={`follow-up-trigger-${row.id}`} data-testid={`respond-${row.id}`} onClick={() => openComposer(row.id)} className="w-full sm:w-auto" disabled={response.isPending}>
+                    <MessageSquareReply aria-hidden size={16} />إضافة ملاحظتي
+                  </Button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>}
+      </>}
     </div>
   );
 }

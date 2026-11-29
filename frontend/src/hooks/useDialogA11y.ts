@@ -6,6 +6,7 @@ const FOCUSABLE_SELECTOR = [
   "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  "summary",
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
@@ -39,9 +40,11 @@ export function useDialogA11y<T extends HTMLElement>(open: boolean, onClose: () 
       }
       if (event.key !== "Tab" || !dialogRef.current) return;
 
-      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (element) => !element.hidden && element.getAttribute("aria-hidden") !== "true",
-      );
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((element) => {
+        const closedDetails = element.closest("details:not([open])");
+        return !element.closest("[hidden], [inert], [aria-hidden='true']")
+          && (!closedDetails || (element.matches("summary") && element.parentElement === closedDetails));
+      });
       if (focusable.length === 0) {
         event.preventDefault();
         dialogRef.current.focus();

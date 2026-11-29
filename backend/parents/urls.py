@@ -9,6 +9,7 @@ urlpatterns = [
     path("parent/family-invitation/activate/", family.FamilyInvitationActivationView.as_view()),
     path("parent/registration/<uuid:token>/", api.RegistrationView.as_view()),
     path("parent/registration/status/", api.ReceiptView.as_view()),
+    path("parent/registrations/", api.OwnRegistrationsView.as_view()),
     path("parent/activation/check/", api.ActivationCheckView.as_view()),
     path("parent/activation/", api.ActivationView.as_view()),
     path("parent/account/password/", api.ParentPasswordView.as_view()),
@@ -27,6 +28,15 @@ urlpatterns = [
         api.StaffActivationReissueView.as_view(),
     ),
     path("staff/parents/relations/", api.StaffRelationsView.as_view()),
+    path("staff/parents/custody-reviews/", api.StaffCustodyReviewsView.as_view()),
+    path(
+        "staff/parents/custody-reviews/<int:review_id>/decision/",
+        api.StaffCustodyDecisionView.as_view(),
+    ),
+    path(
+        "staff/parents/relations/<int:relation_id>/permissions/",
+        api.StaffGuardianPermissionsView.as_view(),
+    ),
     path(
         "staff/parents/relations/<int:relation_id>/decision/",
         api.StaffRelationDecisionView.as_view(),

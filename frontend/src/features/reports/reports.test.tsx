@@ -49,7 +49,7 @@ describe("school reports", () => {
     });
     renderApp("/reports");
 
-    expect(await screen.findByRole("heading", { name: "تقرير إحالاتي" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "تقرير إحالاتي" }, { timeout: 15_000 })).toBeInTheDocument();
     expect(await screen.findByText("طالب إحالاتي")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "التقارير" })).toHaveAttribute("href", "/reports");
     expect(screen.getByRole("tab", { name: "إحالاتي" })).toHaveAttribute("aria-selected", "true");

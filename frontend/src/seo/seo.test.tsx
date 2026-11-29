@@ -52,7 +52,7 @@ describe("Public discovery and private route metadata", () => {
       ? new Promise<Response>(() => {})
       : Promise.resolve(new Response("[]", { headers: { "Content-Type": "application/json" } }))));
     renderApp("/");
-    expect(screen.getByRole("heading", { name: /كل تفاصيل المواظبة/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /كل يوم دراسي/ })).toBeInTheDocument();
   });
 
   it("keeps the signed-in account destination", async () => {

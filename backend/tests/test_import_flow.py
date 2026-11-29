@@ -239,6 +239,10 @@ def test_official_noor_report_combines_all_sheets_and_extracts_page_grade(import
 
     preview = client.get(f"{IMPORTS_URL}{job['id']}/preview/").json()["results"]
     assert [row["row_number"] for row in preview] == [22, 23, 24, 25]
+    assert [row["data"]["source_row"] for row in preview] == [22, 23, 21, 21]
+    assert [row["data"]["source_sheet"] for row in preview] == [
+        job["source_sheet_names"][index] for index in (0, 0, 1, 2)
+    ]
     assert {row["data"]["grade_name"] for row in preview} == {
         "الأول الثانوي",
         "الثاني الثانوي",
@@ -259,6 +263,43 @@ def test_official_noor_report_combines_all_sheets_and_extracts_page_grade(import
         StudentEnrollment.objects.get(student__full_name="طالب رابع").section.department
         == "المسار العام"
     )
+
+
+@pytest.mark.django_db
+def test_department_error_can_be_corrected_at_its_original_row(import_manager):
+    client, _, _ = import_manager
+    job = client.post(
+        IMPORTS_URL,
+        {"file": build_xlsx_upload(
+            [["1012345678", "طالب مراجعة القسم", "الأول الثانوي", "1", "أ" * 101]],
+            headers=["رقم الهوية", "اسم الطالب", "الصف", "الفصل", "القسم"],
+        )},
+    ).json()
+    assert process(client, job["id"]).status_code == 202
+    row = client.get(f"{IMPORTS_URL}{job['id']}/preview/").json()["results"][0]
+    assert row["data"]["source_row"] == 2
+    assert row["error_codes"] == ["INVALID_DEPARTMENT"]
+    corrected = client.patch(
+        f"{IMPORTS_URL}{job['id']}/rows/2/",
+        {"department": "مسار عام"},
+        content_type="application/json",
+    )
+    assert corrected.status_code == 200
+    assert corrected.json()["summary"]["errors"] == 0
+    assert commit_and_refresh(client, job["id"]).status_code == 200
+    enrollment = StudentEnrollment.objects.get(student__full_name="طالب مراجعة القسم")
+    assert enrollment.section.department == "مسار عام"
+
+
+@pytest.mark.django_db
+def test_headers_without_student_rows_do_not_create_a_successful_import(import_manager):
+    client, _, _ = import_manager
+    job = client.post(IMPORTS_URL, {"file": build_xlsx_upload([])}).json()
+    assert process(client, job["id"]).status_code == 202
+    failed = client.get(f"{IMPORTS_URL}{job['id']}/").json()
+    assert failed["status"] == "FAILED"
+    assert failed["error_code"] == "IMPORT_EMPTY_FILE"
+    assert client.post(f"{IMPORTS_URL}{job['id']}/commit/").status_code == 409
 
 
 @pytest.mark.django_db
@@ -574,14 +615,14 @@ def test_manager_corrects_identity_and_missing_section_before_commit(import_mana
         noor_row("123", "طالب الهوية", "الأول الثانوي", "1"),
         noor_row("1012345679", "طالب الفصل", "الأول الثانوي", ""),
         noor_row("1012345680", "طالب مرجعي", "الأول الثانوي", "2"),
+        noor_row("1012345681", "طالب بلا صف", "", ""),
     ]
     job = upload(client, rows).json()
     process(client, job["id"])
     preview = client.get(f"{IMPORTS_URL}{job['id']}/").json()
-    assert preview["summary"]["errors"] == 2
-    assert any(
-        item["section_code"] == "2"
-        for item in preview["summary"]["section_candidates"]
+    assert preview["summary"]["errors"] == 3
+    candidate = next(
+        item for item in preview["summary"]["section_candidates"] if item["section_code"] == "2"
     )
 
     identity_fix = client.patch(
@@ -590,7 +631,7 @@ def test_manager_corrects_identity_and_missing_section_before_commit(import_mana
         content_type="application/json",
     )
     assert identity_fix.status_code == 200
-    assert identity_fix.json()["summary"]["errors"] == 1
+    assert identity_fix.json()["summary"]["errors"] == 2
 
     section_fix = client.patch(
         f"{IMPORTS_URL}{job['id']}/rows/3/",
@@ -598,16 +639,23 @@ def test_manager_corrects_identity_and_missing_section_before_commit(import_mana
         content_type="application/json",
     )
     assert section_fix.status_code == 200
-    assert section_fix.json()["summary"]["errors"] == 0
-    assert section_fix.json()["summary"]["duplicates"] == 0
+    assert section_fix.json()["summary"]["errors"] == 1
+    grade_fix = client.patch(
+        f"{IMPORTS_URL}{job['id']}/rows/5/",
+        {"section_code": "2", "grade_code": candidate["grade_code"]},
+        content_type="application/json",
+    )
+    assert grade_fix.status_code == 200
+    assert grade_fix.json()["summary"]["errors"] == 0
+    assert grade_fix.json()["summary"]["duplicates"] == 0
 
     committed = commit_and_refresh(client, job["id"])
     assert committed.status_code == 200
-    assert committed.json()["summary"]["created"] == 3
-    assert Student.objects.filter(school=school).count() == 3
+    assert committed.json()["summary"]["created"] == 4
+    assert Student.objects.filter(school=school).count() == 4
     assert StudentEnrollment.objects.filter(
         school=school, academic_year=year, section__code="2"
-    ).count() == 2
+    ).count() == 3
 
 
 @pytest.mark.django_db

@@ -274,8 +274,14 @@ def approve_excuse(
 
 def cancel_excuse(
     *, excuse_id: int, school, membership, reason: str, request=None
-) -> AbsenceExcuse:
+) -> tuple[AbsenceExcuse, dict | None]:
     """‏APPROVED → CANCELLED مع Void للتغطيات — لا Hard Delete (بند 10)."""
+    from student_warnings.models import WarningRuleType
+    from student_warnings.selectors.eligibility import (
+        due_absence_warning_levels,
+        warning_eligibility_url,
+    )
+
     with transaction.atomic():
         excuse = AbsenceExcuse.objects.select_for_update().get(id=excuse_id, school=school)
         if excuse.status != AbsenceExcuseStatus.APPROVED:
@@ -289,6 +295,10 @@ def cancel_excuse(
             excuse.coverages.filter(status=ExcuseCoverageStatus.ACTIVE).select_related(
                 "attendance_session"
             )
+        )
+        before_year, _, before_due = (
+            due_absence_warning_levels(school=school, student_id=excuse.student_id)
+            if active else (None, 0, {})
         )
         excuse.coverages.filter(status=ExcuseCoverageStatus.ACTIVE).update(
             status=ExcuseCoverageStatus.VOIDED,
@@ -330,7 +340,33 @@ def cancel_excuse(
         [coverage.attendance_session for coverage in active], school=school,
         membership=membership, request=request,
     )
-    return excuse
+    if before_year is None:
+        return excuse, None
+    year, current_value, due = due_absence_warning_levels(
+        school=school, student_id=excuse.student_id
+    )
+    restored_levels = [level for level in due if level not in before_due]
+    if year != before_year or not restored_levels:
+        return excuse, None
+
+    record_event(
+        AuditAction.WARNING_ELIGIBILITY_RESTORED,
+        request=request,
+        actor=membership.user,
+        school=school,
+        target_type="Student",
+        target_id=excuse.student_id,
+        metadata={"academic_year_id": year, "excuse_id": excuse.id, "levels": restored_levels},
+    )
+    level = restored_levels[-1]
+    return excuse, {
+        "level": level,
+        "threshold": due[level],
+        "current_value": current_value,
+        "target_url": warning_eligibility_url(
+            excuse.student_id, WarningRuleType.UNEXCUSED_FULL_DAY_ABSENCE
+        ),
+    }
 
 
 def reconcile_excuse_coverage_for_date(

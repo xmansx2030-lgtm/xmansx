@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { queryClient } from "@/app/queryClient";
+import { displayDate } from "@/features/parent/shared";
 import type { CorrectionRequest, ExcuseRequest } from "@/features/parent/api";
 import { buildMe, membership, mockApi } from "@/test/mockApi";
 import { renderApp } from "@/test/renderApp";
@@ -26,10 +27,10 @@ const excuse: ExcuseRequest = {
 function routes(role: "SCHOOL_MANAGER" | "VICE_PRINCIPAL", detail = correction) {
   return {
     "/auth/me/": { body: buildMe({ active_school: { id: 10, name: "مدرسة النور", slug: "noor" }, roles: [role], memberships: [membership(1, 10, "مدرسة النور", [role])] }) },
-    "/staff/parents/requests/": { body: { count: 0, items: [], excuses: [], corrections: [], next: null, previous: null } },
     // The deep linked request intentionally is not in the visible first page.
-    "/staff/parents/corrections/901/": { body: detail },
-    "/staff/parents/excuses/902/": { body: excuse },
+    "/staff/parents/requests/CORRECTION/901/": { body: detail },
+    "/staff/parents/requests/EXCUSE/902/": { body: excuse },
+    "/staff/parents/requests/": { body: { count: 0, items: [], excuses: [], corrections: [], next: null, previous: null } },
   };
 }
 describe("school family request decision context and dashboard deep links", () => {
@@ -41,11 +42,11 @@ describe("school family request decision context and dashboard deep links", () =
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("أحمد محمد")).toBeVisible();
     expect(within(dialog).getByText("محمد ولي الأمر")).toBeVisible();
-    expect(within(dialog).getByText("2026-10-08")).toBeVisible();
+    expect(within(dialog).getByText(displayDate("2026-10-08", true))).toBeVisible();
     expect(within(dialog).getByText(/الحصة 2/)).toBeVisible();
     expect(within(dialog).getByText(/تصحح الغياب إلى حاضر/)).toBeVisible();
     expect(within(dialog).getByLabelText("سبب القرار ورد المدرسة")).toBeRequired();
-    expect(calls.some(call => call.url.endsWith("/staff/parents/corrections/901/"))).toBe(true);
+    expect(calls.some(call => call.url.endsWith("/staff/parents/requests/CORRECTION/901/"))).toBe(true);
     expect(calls.some(call => call.init?.method === "POST")).toBe(false);
   });
 
@@ -54,7 +55,7 @@ describe("school family request decision context and dashboard deep links", () =
     renderApp("/parent-management?tab=requests&type=EXCUSE&request=902");
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("تقرير للمراجعة")).toBeVisible();
-    expect(within(dialog).getByText("2026-10-07")).toBeVisible();
+    expect(within(dialog).getByText(displayDate("2026-10-07", true))).toBeVisible();
     expect(within(dialog).getByText(/اليوم الدراسي كاملاً/)).toBeVisible();
     expect(within(dialog).getByText(/الحصة 3/)).toBeVisible();
     expect(within(dialog).getByText("أرفق توضيحاً")).toBeVisible();
@@ -73,7 +74,7 @@ describe("school family request decision context and dashboard deep links", () =
   });
 
   it("rechecks a foreign detail and never displays stale first-page data or decision controls", async () => {
-    const { calls } = mockApi({ ...routes("VICE_PRINCIPAL"), "/staff/parents/corrections/901/": { status: 404, body: { code: "NOT_FOUND", message: "المورد غير موجود", details: {} } } });
+    const { calls } = mockApi({ ...routes("VICE_PRINCIPAL"), "/staff/parents/requests/CORRECTION/901/": { status: 404, body: { code: "NOT_FOUND", message: "المورد غير موجود", details: {} } } });
     renderApp("/parent-management?tab=requests&type=CORRECTION&request=901");
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("المورد غير موجود")).toBeVisible();
@@ -88,7 +89,7 @@ describe("school family request decision context and dashboard deep links", () =
     const { calls } = mockApi({
       "/staff/parents/corrections/901/decision/": () => { decided = true; return { body: { ...correction, status: "REJECTED" } }; },
       ...routes("VICE_PRINCIPAL"),
-      "/staff/parents/corrections/901/": () => ({ body: decided ? { ...correction, status: "REJECTED", decision_note: "القرار بعد التحقق" } : correction }),
+      "/staff/parents/requests/CORRECTION/901/": () => ({ body: decided ? { ...correction, status: "REJECTED", decision_note: "القرار بعد التحقق" } : correction }),
     });
     renderApp("/parent-management?tab=requests&type=CORRECTION&request=901");
     const dialog = await screen.findByRole("dialog");

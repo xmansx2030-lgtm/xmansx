@@ -1,6 +1,6 @@
 """اختبارات تدفق التحضير: البدء، الاعتماد، حاضر/غائب، التعديل، العزل، Purge."""
 
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 
 import pytest
 from django.utils import timezone as dj_timezone
@@ -108,6 +108,8 @@ def test_explicit_start_audits_source_and_request_id(teacher_env):
 
 @pytest.mark.django_db
 def test_start_creates_in_progress_with_snapshot(teacher_env):
+    custody_student = teacher_env["students"][0]
+    type(custody_student).objects.filter(id=custody_student.id).update(custody_revision=1)
     response = _start(teacher_env["client"], teacher_env["section"].id)
     assert response.status_code == 201
     body = response.json()
@@ -115,6 +117,9 @@ def test_start_creates_in_progress_with_snapshot(teacher_env):
     assert body["period"]["sequence"] == 3
     assert body["period"]["timezone"] == "Asia/Riyadh"
     assert len(body["roster"]) == 5
+    assert [row["student_id"] for row in body["roster"] if row.get("custody_review_required")] == [
+        custody_student.id
+    ]
     session = AttendanceSession.objects.get(id=body["id"])
     snapshot = session.bell_period_snapshot
     assert snapshot["name"] == "الحصة الثالثة"
@@ -349,8 +354,13 @@ def test_teacher_edit_within_window_and_history(teacher_env):
 def test_edit_window_expired_for_teacher_but_admin_allowed(teacher_env, role_client):
     students = teacher_env["students"]
     session = _start(teacher_env["client"], teacher_env["section"].id).json()
-    _submit(teacher_env["client"], session["id"],
-            [{"student_id": students[0].id, "status": "ABSENT"}])
+    submitted = _submit(
+        teacher_env["client"], session["id"], [{"student_id": students[0].id, "status": "ABSENT"}]
+    ).json()
+    assert submitted["can_edit"] is True
+    assert datetime.fromisoformat(submitted["edit_deadline"]) == (
+        datetime.fromisoformat(submitted["submitted_at"]) + timedelta(minutes=15)
+    )
 
     # تجاوز النافذة (15 دقيقة افتراضيًا)
     AttendanceSession.objects.filter(id=session["id"]).update(
@@ -359,11 +369,16 @@ def test_edit_window_expired_for_teacher_but_admin_allowed(teacher_env, role_cli
     expired = _edit(teacher_env["client"], session["id"], [])
     assert expired.status_code == 403
     assert expired.json()["code"] == "ATTENDANCE_EDIT_WINDOW_EXPIRED"
+    read_only = teacher_env["client"].get(f"/api/v1/attendance/sessions/{session['id']}/").json()
+    assert read_only["can_edit"] is False
+    assert read_only["edit_deadline"]
 
     # الوكيل: تصحيح إداري بلا نافذة
     vice, _, _ = role_client(["VICE_PRINCIPAL"], school=teacher_env["school"])
     admin_edit = _edit(vice, session["id"], [], reason="تصحيح إداري")
     assert admin_edit.status_code == 200
+    assert admin_edit.json()["can_edit"] is True
+    assert admin_edit.json()["edit_deadline"] is None
     assert AttendanceMark.objects.filter(session_id=session["id"]).count() == 0
     assert AttendanceChange.objects.filter(
         session_id=session["id"], previous_status="ABSENT", new_status="PRESENT"

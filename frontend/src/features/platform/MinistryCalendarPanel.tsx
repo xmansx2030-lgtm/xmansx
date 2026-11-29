@@ -8,21 +8,34 @@ import { Spinner } from "@/components/Spinner";
 import type { MinistryCalendarStatus } from "@/features/settings/api";
 import { MinistryCalendarCard } from "@/features/settings/tabs/MinistryCalendarCard";
 
+interface MinistrySyncResult {
+  source: MinistryCalendarStatus;
+  sync: { status: "FETCHED" | "BUSY" | "SOURCE_ERROR" };
+}
+
 export function MinistryCalendarPanel({ canManage }: { canManage: boolean }) {
   const client = useQueryClient();
   const source = useQuery({ queryKey: ["platform", "ministry-calendar"], queryFn: ({ signal }) => apiRequest<MinistryCalendarStatus>("/platform/ministry-calendar/", { signal }) });
   const sync = useMutation({
-    mutationFn: () => apiRequest<{ source: MinistryCalendarStatus }>("/platform/ministry-calendar/", { method: "POST" }),
-    onSuccess: (result) => client.setQueryData(["platform", "ministry-calendar"], result.source),
+    mutationFn: () => apiRequest<MinistrySyncResult>("/platform/ministry-calendar/", { method: "POST", timeoutMs: 90_000 }),
+    onSuccess: async (result) => {
+      client.setQueryData(["platform", "ministry-calendar"], result.source);
+      await client.invalidateQueries({ queryKey: ["platform", "calendar-scope"] });
+    },
   });
   if (source.isPending) return <Spinner />;
-  if (source.isError) return <ErrorState error={source.error} />;
+  if (source.isError) return <div className="space-y-3">
+    <ErrorState error={source.error} />
+    <Button variant="secondary" onClick={() => void source.refetch()}>إعادة المحاولة</Button>
+  </div>;
   return <div className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5">
+    <div className="platform-surface flex flex-wrap items-center justify-between gap-3 p-5">
       <div><h2 className="text-xl font-black text-slate-950">مزامنة التقويم الرسمي</h2><p className="mt-2 text-sm text-slate-600">تُحدّث بيانات الوزارة كل ست ساعات، وتُراجع مواعيد التفعيل كل خمس دقائق. حدّد نطاق كل مدرسة من بياناتها.</p></div>
-      {canManage && <Button onClick={() => sync.mutate()} disabled={sync.isPending}>{sync.isPending ? "جارٍ التحقق من الوزارة..." : "مزامنة من الوزارة الآن"}</Button>}
+      {canManage && <Button onClick={() => sync.mutate()} loading={sync.isPending} loadingLabel="جارٍ التحقق من الوزارة...">مزامنة من الوزارة الآن</Button>}
     </div>
     {sync.isError && <ErrorState error={sync.error} />}
+    {sync.data?.sync.status === "BUSY" && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">المزامنة جارية في طلب آخر. أعد التحقق بعد اكتمالها.</p>}
+    {sync.data?.sync.status === "FETCHED" && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">تم تحديث بيانات المصدر الرسمي.</p>}
     <MinistryCalendarCard data={source.data} />
     <div className="rounded-2xl border border-slate-200 bg-white p-5"><h3 className="font-black text-slate-900">الأعوام الموجودة في المصدر</h3><div className="mt-3 grid gap-3 sm:grid-cols-2">{source.data.calendars.map((calendar) => <div key={calendar.name} className="rounded-xl border border-slate-100 bg-slate-50 p-3"><strong>{calendar.name}</strong><p className="mt-1 text-sm text-slate-600">{calendar.status === "READY" ? "المواعيد مكتملة وفق المصدر والقاعدة المعتمدة" : calendar.status === "INCOMPLETE" ? "بانتظار اكتمال النشر من الوزارة" : "لا يطابق نظام الفصلين المعتمد"}</p></div>)}</div></div>
   </div>;
@@ -36,8 +49,11 @@ export function SchoolCalendarScopePanel({ schoolId, canManage }: { schoolId: nu
     onSuccess: (result) => client.setQueryData(["platform", "calendar-scope", schoolId], result),
   });
   if (scope.isPending) return <Spinner />;
-  if (scope.isError) return <ErrorState error={scope.error} />;
-  return <div className="rounded-2xl border border-teal-200 bg-teal-50 p-4">
+  if (scope.isError) return <div className="space-y-3">
+    <ErrorState error={scope.error} />
+    <Button variant="secondary" onClick={() => void scope.refetch()}>إعادة محاولة تحميل نطاق التقويم</Button>
+  </div>;
+  return <div className="platform-surface p-4">
     <h3 className="font-black text-teal-950">نطاق التقويم الدراسي</h3>
     <p className="mt-2 text-xs leading-5 text-teal-900">التقويم الوطني للمدارس الحكومية المطابقة له فقط. تحقّق من التقاويم المحلية لمكة والمدينة وجدة والطائف، ومن تقويم المدارس الأهلية والدولية قبل الربط.</p>
     <ScopeForm key={`${scope.data.profile}:${scope.data.scope_note}`} data={scope.data} canManage={canManage} pending={save.isPending} onSave={save.mutate} />

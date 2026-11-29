@@ -3,6 +3,7 @@ import { Activity, AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, Clock
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
+import { ApiError } from "@/api/client";
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
 import { MetricCard } from "@/components/MetricCard";
@@ -27,6 +28,7 @@ type StatusFilter =
   | "IN_PROGRESS"
   | "NOT_STARTED"
   | "OVERDUE"
+  | "OVERDUE_OPEN"
   | "SUBMITTED_LATE";
 
 const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
@@ -35,7 +37,8 @@ const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: "SUBMITTED", label: "تم التحضير" },
   { value: "IN_PROGRESS", label: "قيد التحضير" },
   { value: "NOT_STARTED", label: "لم يبدأ" },
-  { value: "OVERDUE", label: "المتأخرون فقط" },
+  { value: "OVERDUE_OPEN", label: "متأخرة ولم تُعتمد" },
+  { value: "OVERDUE", label: "كل حالات التأخر" },
   { value: "SUBMITTED_LATE", label: "تم التحضير متأخرًا" },
 ];
 
@@ -47,6 +50,8 @@ function matchesFilter(section: MonitoringSection, filter: StatusFilter): boolea
       return true;
     case "OVERDUE":
       return section.timeliness_status === "OVERDUE";
+    case "OVERDUE_OPEN":
+      return section.timeliness_status === "OVERDUE" && section.attendance_status !== "SUBMITTED";
     case "SUBMITTED_LATE":
       return section.attendance_status === "SUBMITTED" && section.timeliness_status === "OVERDUE";
     default:
@@ -61,8 +66,12 @@ export function MonitoringPage() {
   const activeSchoolId = me.data?.active_school?.id ?? 0;
   const schoolType = me.data?.active_school?.school_type ?? "BOYS";
   const [params, setParams] = useSearchParams();
+  const requestedDate = params.get("date");
   const requestedSequence = Number(params.get("period"));
   const selectedSequence = Number.isInteger(requestedSequence) && requestedSequence > 0 ? requestedSequence : 0;
+  const useDay = selectedSequence > 0 || Boolean(requestedDate);
+  const requestedSection = Number(params.get("section"));
+  const selectedSectionId = Number.isSafeInteger(requestedSection) && requestedSection > 0 ? requestedSection : null;
   const statusFilter = STATUS_FILTERS.find((filter) => filter.value === params.get("status"))?.value ?? "ALL";
   const setStatusFilter = (value: StatusFilter) => setParams((previous) => {
     previous.set("status", value);
@@ -74,7 +83,7 @@ export function MonitoringPage() {
   const currentQuery = useQuery({
     queryKey: monitoringKey(activeSchoolId),
     queryFn: ({ signal }) => getMonitoring(signal),
-    enabled: activeSchoolId > 0 && selectedSequence === 0,
+    enabled: activeSchoolId > 0 && !useDay,
     refetchInterval: monitoringPollInterval,
     // لا نستهلك API/DB عندما لا تكون شاشة المتابعة معروضة للمستخدم.
     refetchIntervalInBackground: false,
@@ -83,28 +92,34 @@ export function MonitoringPage() {
 
   const dayQuery = useQuery({
     queryKey: preparationKey(activeSchoolId), queryFn: ({ signal }) => getPreparationToday(signal),
-    enabled: activeSchoolId > 0 && selectedSequence > 0, refetchInterval: monitoringPollInterval,
+    enabled: activeSchoolId > 0 && useDay, refetchInterval: monitoringPollInterval,
     refetchIntervalInBackground: false, refetchOnWindowFocus: "always",
   });
-  const query = selectedSequence > 0 ? dayQuery : currentQuery;
+  const query = useDay ? dayQuery : currentQuery;
   const refreshMonitoring = () => {
     void query.refetch();
-    if (selectedSequence === 0) void dayQuery.refetch();
+    if (!useDay) void dayQuery.refetch();
   };
-  const selectedPeriod = dayQuery.data?.periods.find((period) => period.sequence === selectedSequence);
-  const data: MonitoringResponse | undefined = selectedSequence > 0 ? dayQuery.data && {
+  const periods = dayQuery.data?.periods;
+  const selectedPeriod = selectedSequence > 0
+    ? periods?.find((period) => period.sequence === selectedSequence)
+    : periods?.find((period) => period.state === "CURRENT")
+      ?? periods?.filter((period) => period.state === "ENDED")
+        .sort((a, b) => b.start_time.localeCompare(a.start_time))[0];
+  const shownSequence = useDay ? selectedPeriod?.sequence ?? selectedSequence : 0;
+  const data: MonitoringResponse | undefined = useDay ? dayQuery.data && {
     date: dayQuery.data.date, school_time: dayQuery.data.school_time,
     period: selectedPeriod?.summary ? selectedPeriod : null, alert: null,
     sections: selectedPeriod?.sections ?? [], summary: null,
   } : currentQuery.data;
-  const wrongDate = selectedSequence > 0 && !!dayQuery.data && !!params.get("date") && params.get("date") !== dayQuery.data.date;
+  const wrongDate = !!requestedDate && !!dayQuery.data && requestedDate !== dayQuery.data.date;
   const listRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (selectedSequence > 0 && query.isSuccess && !wrongDate) {
-      listRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    if ((shownSequence > 0 || selectedSectionId !== null) && query.isSuccess && !wrongDate) {
+      listRef.current?.scrollIntoView?.({ block: "start" });
       listRef.current?.focus({ preventScroll: true });
     }
-  }, [selectedSequence, query.isSuccess, wrongDate]);
+  }, [shownSequence, selectedSectionId, query.isSuccess, wrongDate]);
 
   const grades = useMemo(() => {
     const map = new Map<number, string>();
@@ -117,10 +132,11 @@ export function MonitoringPage() {
       (data?.sections ?? []).filter(
         (s) =>
           matchesFilter(s, statusFilter) &&
+          (selectedSectionId === null || s.section_id === selectedSectionId) &&
           (gradeFilter === "" || s.grade_id === gradeFilter) &&
           (search === "" || sectionLabel(s.grade_name, s.section_name, s.department).includes(search.trim())),
       ),
-    [data?.sections, statusFilter, gradeFilter, search],
+    [data?.sections, statusFilter, gradeFilter, search, selectedSectionId],
   );
 
   // ‏KPIs من عدّ حالات الخادم على القائمة المفلترة — لا إعادة اشتقاق للحالة
@@ -138,18 +154,20 @@ export function MonitoringPage() {
     return { total: filtered.length, submitted, inProgress, notStarted, overdue };
   }, [filtered]);
 
-  const hasFilters = statusFilter !== "ALL" || gradeFilter !== "" || search !== "";
+  const hasFilters = statusFilter !== "ALL" || gradeFilter !== "" || search !== "" || selectedSectionId !== null;
   const lastUpdated = query.dataUpdatedAt
     ? new Date(query.dataUpdatedAt).toLocaleTimeString("ar-SA")
     : null;
 
   if (query.isPending || me.isPending) {
-    return <Spinner label="جارٍ تحميل لوحة المتابعة..." />;
+    const refreshBusy = query.failureReason instanceof ApiError && query.failureReason.code === "DATA_REFRESH_BUSY";
+    return <Spinner label={refreshBusy ? "يجري تحديث بيانات المتابعة. ستُعاد المحاولة تلقائيًا." : "جارٍ تحميل لوحة المتابعة..."} />;
   }
-  if (query.isError) {
+  if (query.isError && !data) {
     return (
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <ErrorState error={query.error} />
+        <Button className="mt-3" variant="secondary" onClick={() => void query.refetch()} disabled={query.isFetching}>إعادة محاولة تحميل المتابعة</Button>
       </section>
     );
   }
@@ -161,7 +179,7 @@ export function MonitoringPage() {
       <PageHeader
         icon={Activity}
         eyebrow="غرفة العمليات المباشرة"
-        title={selectedSequence > 0 ? `متابعة تحضير ${data.period?.name ?? "الحصة المحددة"}` : "متابعة تحضير الحصة الحالية"}
+        title={useDay ? `متابعة تحضير ${data.period?.name ?? (selectedSequence > 0 ? "الحصة المحددة" : "اليوم")}` : "متابعة تحضير الحصة الحالية"}
         description={data.period ? "تابع الفصول التي لم يكتمل تحضيرها، وافتح الفصل للتحضير أو استكمال الاعتماد." : "اختر من بطاقة اليوم حصة بدأ وقتها لمتابعة الفصول واستكمال التحضير."}
         tone="executive"
         badge={data.period?.name ?? "خارج وقت الحصص"}
@@ -169,7 +187,8 @@ export function MonitoringPage() {
         actions={<div className="flex flex-wrap items-center gap-2">{lastUpdated && <span className="text-xs text-slate-300" data-testid="last-updated">آخر تحديث: {lastUpdated}</span>}<Button variant="header" onClick={refreshMonitoring} disabled={query.isFetching} data-testid="manual-refresh"><RefreshCw aria-hidden size={17} className={query.isFetching ? "animate-spin" : ""} /> تحديث</Button></div>}
       />
 
-      <PreparationTodayCard schoolId={activeSchoolId} selectedPeriod={selectedSequence} />
+      {query.isError && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-950">تعذر تحديث المتابعة. تُعرض آخر بيانات متاحة للحصة.</p>}
+      <PreparationTodayCard schoolId={activeSchoolId} selectedPeriod={shownSequence} selectedSectionId={selectedSectionId} />
 
       {data.period && (
         <>
@@ -227,7 +246,11 @@ export function MonitoringPage() {
               <Button
                 variant="secondary"
                 onClick={() => {
-                  setStatusFilter("ALL");
+                  setParams((previous) => {
+                    previous.delete("section");
+                    previous.delete("status");
+                    return previous;
+                  });
                   setGradeFilter("");
                   setSearch("");
                 }}
@@ -235,6 +258,12 @@ export function MonitoringPage() {
               >
                 مسح الفلاتر
               </Button>
+            )}
+            {selectedSectionId !== null && (
+              <Button variant="ghost" onClick={() => setParams((previous) => {
+                previous.delete("section");
+                return previous;
+              })}>عرض بقية الفصول</Button>
             )}
           </section>
 
@@ -285,6 +314,7 @@ export function MonitoringPage() {
                       {data.period && (
                         <Link
                           to={`/attendance/section/${section.section_id}?date=${data.date}&period=${data.period?.sequence}`}
+                          state={selectedSectionId === null ? undefined : { monitoringSectionId: selectedSectionId }}
                           data-testid={`${section.attendance_status === "SUBMITTED" ? "correct" : "prepare"}-section-${section.section_id}`}
                           className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
                         >

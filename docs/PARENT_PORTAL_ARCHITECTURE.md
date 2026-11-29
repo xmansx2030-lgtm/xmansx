@@ -71,7 +71,14 @@ API views are thin, serializers whitelist inputs and outputs.
 - `GlobalMobileChangeRequest`: documented staff request only; remains pending until
   an independently approved secure global-account verification procedure exists.
 - `ParentExcuseRequest` and private attachments: pending family submission distinct
-  from an administrative excuse, linked after approval.
+  from an administrative excuse, linked after approval. Family excuses are limited
+  to full absence. The service checks approved attendance before accepting requests,
+  additional attachments, resubmissions and approvals. Families can still ask the
+  school to correct a recorded absence on a partially absent day.
+  An initial or additional attachment reserves the request until the file is saved.
+  School reviewers submit the exact request version they reviewed. The requester
+  cannot issue its decision even with a school role. A decision notification opens
+  the related request, and an actual resubmission completes an outstanding notice.
 - `AttendanceCorrectionRequest`: objection to a submitted absence; no direct
   parent mutation of marks; staff acceptance delegates to current correction.
 - `FamilyPublication`: explicit safe family text and/or approved single-student
