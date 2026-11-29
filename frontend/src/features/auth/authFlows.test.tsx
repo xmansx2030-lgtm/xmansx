@@ -30,7 +30,7 @@ describe("Protected routes & guards", () => {
   it("public root shows the landing page while protected workspace redirects to login", async () => {
     mockApi({ "/auth/me/": UNAUTHENTICATED, "/auth/registration/plans/": { body: [] } });
     const landing = renderApp("/");
-    expect(await screen.findByRole("heading", { name: /كل تفاصيل المواظبة/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /كل يوم دراسي/ })).toBeInTheDocument();
 
     landing.unmount();
     queryClient.clear();

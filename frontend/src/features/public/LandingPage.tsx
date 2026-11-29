@@ -107,7 +107,7 @@ const QUESTIONS = [
 
 const STAFF_LOGIN = "/login";
 const PARENT_LOGIN = withReturnTo(STAFF_LOGIN, "/parent");
-const CONTACT_URL = supportWhatsAppUrl("السلام عليكم، أود معرفة المزيد عن منصة المواظبة XMANSX.");
+const CONTACT_URL = supportWhatsAppUrl("الاستفسار عن منصة المواظبة.");
 
 function Brand() {
   return (
@@ -347,7 +347,7 @@ function PlanCard({ plan }: { plan: PublicPlan }) {
         <Link to={`/register?plan=${plan.id}`} className="mo-button mo-primary">{applicationLabel}<ArrowLeft aria-hidden size={18} /></Link>
       ) : (
         <a
-          href={supportWhatsAppUrl(`السلام عليكم، أرغب في الاشتراك في ${plan.name} لمنصة المواظبة XMANSX.`)}
+          href={supportWhatsAppUrl("طلب الاشتراك في إحدى باقات المنصة.", [`الباقة المطلوبة: ${plan.name}`])}
           target="_blank"
           rel="noreferrer"
           className="mo-button mo-outline"

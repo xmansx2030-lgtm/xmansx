@@ -8,13 +8,6 @@ import { LandingPage } from "@/features/public/LandingPage";
 export function PublicRootPage() {
   const me = useMe();
 
-  if (me.isPending) {
-    return (
-      <div role="status" aria-label="جارٍ التحقق من الحساب" className="grid min-h-dvh place-items-center bg-[#f7f6ef] px-6 text-[#142e27]">
-        <p className="text-sm font-bold">منصة المواظبة</p>
-      </div>
-    );
-  }
   if (me.isSuccess) {
     return <Navigate to={authenticatedDestination(me.data)} replace />;
   }
