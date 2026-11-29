@@ -11,7 +11,7 @@ test("app loads the Arabic RTL landing page with login access and backend reacha
 
   // الزائر يرى صفحة الهبوط ويمكنه الوصول إلى تسجيل الدخول المخصص.
   await expect(
-    page.getByRole("heading", { name: /كل تفاصيل المواظبة/ }),
+    page.getByRole("heading", { name: /كل يوم دراسي/ }),
   ).toBeVisible();
   await page.getByRole("link", { name: "تسجيل الدخول" }).first().click();
   await expect(page).toHaveURL(/\/login$/);

@@ -56,10 +56,22 @@ class GuardianStudentRelation(TimestampedModel):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+"
     )
     verification_note = models.CharField(max_length=600, blank=True)
+    is_custodian = models.BooleanField(default=False, db_default=False)
+    can_view = models.BooleanField(default=True, db_default=True)
+    can_submit = models.BooleanField(default=True, db_default=True)
+    receive_notifications = models.BooleanField(default=True, db_default=True)
+    receive_absence_sms = models.BooleanField(default=False, db_default=False)
+    pickup_allowed = models.BooleanField(default=False, db_default=False)
+    pickup_id_last4 = models.CharField(max_length=4, blank=True, default="", db_default="")
+    authority_reference = models.CharField(max_length=150, blank=True, default="", db_default="")
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["user", "student"], name="uniq_guardian_student")
+            models.UniqueConstraint(fields=["user", "student"], name="uniq_guardian_student"),
+            models.UniqueConstraint(
+                fields=["student"], condition=models.Q(receive_absence_sms=True),
+                name="uniq_student_absence_sms_guardian",
+            ),
         ]
         indexes = [
             models.Index(fields=["user", "status"], name="parent_user_status_idx"),
@@ -98,6 +110,8 @@ class GuardianRegistrationRequest(TimestampedModel):
     verification_note = models.CharField(max_length=600, blank=True)
     decision_reason = models.CharField(max_length=300, blank=True)
     applicant_note = models.CharField(max_length=600, blank=True)
+    access_policy = models.JSONField(default=dict, db_default={}, blank=True)
+    custody_revision = models.PositiveIntegerField(default=0, db_default=0)
 
     class Meta:
         constraints = [
@@ -109,6 +123,61 @@ class GuardianRegistrationRequest(TimestampedModel):
         ]
         indexes = [
             models.Index(fields=["school", "status", "created_at"], name="parent_reg_queue_idx")
+        ]
+
+
+class CustodyReview(TimestampedModel):
+    class Kind(models.TextChoices):
+        REGISTRATION = "REGISTRATION", "ربط حساب"
+        PERMISSIONS = "PERMISSIONS", "صلاحيات العلاقة"
+        RELATION = "RELATION", "إعادة اعتماد العلاقة"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "بانتظار المراجع الثاني"
+        APPROVED = "APPROVED", "معتمد"
+        REJECTED = "REJECTED", "مغلق دون اعتماد"
+
+    school = models.ForeignKey("schools.School", on_delete=models.CASCADE)
+    student = models.ForeignKey("students.Student", on_delete=models.CASCADE)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    registration = models.ForeignKey(
+        GuardianRegistrationRequest, null=True, on_delete=models.CASCADE
+    )
+    relation = models.ForeignKey(GuardianStudentRelation, null=True, on_delete=models.CASCADE)
+    proposed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    revision = models.PositiveIntegerField()
+    payload = models.JSONField()
+    review_note = models.CharField(max_length=600, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["student"],
+                condition=models.Q(status="PENDING"),
+                name="uniq_pending_student_custody_review",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(proposed_by=models.F("reviewed_by"))
+                | ~models.Q(status="APPROVED"),
+                name="custody_distinct_approval",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind="REGISTRATION", registration__isnull=False, relation__isnull=True)
+                    | models.Q(
+                        kind__in=["PERMISSIONS", "RELATION"],
+                        registration__isnull=True,
+                        relation__isnull=False,
+                    )
+                ),
+                name="custody_review_single_target",
+            ),
         ]
 
 

@@ -47,7 +47,7 @@ describe("StaffPage", () => {
     expect(await screen.findByText("أحمد الغامدي")).toBeInTheDocument();
     expect(screen.getByText("+9665****0001")).toBeInTheDocument();
     expect(screen.getAllByText("المرشد الطلابي").length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "استيراد" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "استيراد" })).toHaveAttribute("href", "/staff/import");
     expect(screen.getByRole("button", { name: "إدخال يدوي" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "إدارة" }).length).toBe(2);
   });
@@ -59,7 +59,7 @@ describe("StaffPage", () => {
     });
     renderApp("/staff");
     expect(await screen.findByText("أحمد الغامدي")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "استيراد" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "استيراد" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "إدخال يدوي" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "إدارة" })).not.toBeInTheDocument();
   });

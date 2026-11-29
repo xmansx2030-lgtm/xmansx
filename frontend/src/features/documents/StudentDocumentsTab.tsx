@@ -12,6 +12,7 @@ import {
   type DocumentType,
   RANGE_DOCUMENT_TYPES,
   WARNING_LEVEL_DOCUMENT,
+  documentDownloadUrl,
   documentPrintUrl,
   generateDocument,
   getStudentDocuments,
@@ -336,15 +337,23 @@ export function StudentDocumentsTab({ studentId }: { studentId: number }) {
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-3">
                 {row.can_download && (
-                  <a
-                    data-testid={`doc-download-${row.id}`}
-                    href={documentPrintUrl(row.id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded font-semibold text-teal-800 underline decoration-teal-300 underline-offset-4 hover:text-teal-950 focus:outline-none focus:ring-2 focus:ring-teal-700"
-                  >
-                    عرض / إعادة طباعة
-                  </a>
+                  <>
+                    <a
+                      data-testid={`doc-download-${row.id}`}
+                      href={documentPrintUrl(row.id)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-11 items-center rounded-lg px-2 font-semibold text-teal-800 underline underline-offset-4 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700"
+                    >
+                      عرض / إعادة طباعة
+                    </a>
+                    <a
+                      href={documentDownloadUrl(row.id)}
+                      className="inline-flex min-h-11 items-center rounded-lg px-2 font-semibold text-teal-800 underline underline-offset-4 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700"
+                    >
+                      تنزيل PDF
+                    </a>
+                  </>
                 )}
                 {canManage && row.status === "FAILED" && (
                   <button

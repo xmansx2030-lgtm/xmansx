@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { ensureCsrfCookie, login } from "@/api/auth";
 import { purgeSensitiveBrowserCaches } from "@/app/cacheSafety";
@@ -17,8 +17,9 @@ import { activateParent, checkActivation } from "@/features/parent/api";
 
 export function ActivationPage() {
   // Fragment is never sent to proxy/server logs. It remains in this mounted page only.
+  const { hash } = useLocation();
   const [token] = useState(
-    () => new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "",
+    () => new URLSearchParams((hash || window.location.hash).slice(1)).get("token") ?? "",
   );
   const instance = useId();
   const navigate = useNavigate();

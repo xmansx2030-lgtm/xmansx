@@ -179,6 +179,11 @@ def test_only_responsible_vice_can_process_then_counselor_can_see(routing_env):
         membership=env["counselor_one"],
         roles=["COUNSELOR"],
     )
+    assert can_view_referral(
+        referral=referral,
+        membership=env["counselor_one"],
+        roles=["COUNSELOR", "VICE_PRINCIPAL"],
+    )
     assert not can_view_referral(
         referral=referral,
         membership=env["counselor_two"],
@@ -211,6 +216,50 @@ def test_only_responsible_vice_can_process_then_counselor_can_see(routing_env):
         ReferralEventType.ACKNOWLEDGED,
         ReferralEventType.CLOSED,
     ]
+
+
+@pytest.mark.django_db
+def test_deputy_dashboard_queue_only_contains_own_actionable_referrals(routing_env, login_client):
+    env = routing_env
+    for grade, vice in [(env["grade_one"], env["vice_one"]), (env["grade_two"], env["vice_two"])]:
+        VicePrincipalScopeAssignment.objects.create(
+            school=env["school"], grade=grade, vice_principal_membership=vice,
+        )
+    mine = teacher_referral(env, env["students_one"][0])
+    other = teacher_referral(env, env["students_two"][0])
+    VicePrincipalScopeAssignment.objects.filter(
+        school=env["school"], grade=env["grade_one"],
+    ).delete()
+    unassigned = teacher_referral(env, env["students_one"][1])
+
+    client, login = login_client(env["vice_one"].user.mobile)
+    assert login.status_code == 200
+    response = client.get("/api/v1/dashboard/attention/")
+    assert response.status_code == 200
+    queue = response.json()
+    assert queue["vice_scope"] == {"grades": 0, "sections": 0}
+    assert queue["counts"]["referral_assigned"] == 1
+    assert queue["counts"]["referral_unassigned"] == 0
+    referrals = [item for item in queue["items"] if item["entity_type"] == "REFERRAL"]
+    assert [item["entity_id"] for item in referrals] == [mine.id]
+    assert referrals[0]["target_url"] == f"/referrals?referral={mine.id}"
+    assert client.get(f"/api/v1/referrals/{mine.id}/").status_code == 200
+    assert client.get(f"/api/v1/referrals/{other.id}/").status_code == 404
+    for referral, owner, counselor in (
+        (mine, env["vice_one"], env["counselor_one"]),
+        (other, env["vice_two"], env["counselor_two"]),
+    ):
+        assign_counselor(
+            referral_id=referral.id, school=env["school"], membership=owner,
+            roles=["VICE_PRINCIPAL"], counselor_id=counselor.id,
+        )
+    assert client.get("/api/v1/counselor/dashboard/").json()["new_referrals"] == 1
+
+    client, login = login_client(env["manager"].user.mobile)
+    assert login.status_code == 200
+    queue = client.get("/api/v1/dashboard/attention/").json()
+    referral_items = [item for item in queue["items"] if item["entity_type"] == "REFERRAL"]
+    assert [item["entity_id"] for item in referral_items] == [unassigned.id]
 
 
 @pytest.mark.django_db

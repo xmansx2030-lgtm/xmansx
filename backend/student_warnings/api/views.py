@@ -3,14 +3,17 @@
 لا `school_id` في أي طلب: ‏request.school من الجلسة حصرًا.
 """
 
+from django.db.models import Count, OuterRef, Subquery
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework import status as http_status
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from common.errors import ApiError
 from common.pagination import DefaultPagination
+from documents.models import DocumentStatus, GeneratedDocument
 from memberships.api_base import SchoolScopedAPIView
 from memberships.models import SchoolRole
 from student_warnings.api.serializers import (
@@ -22,13 +25,14 @@ from student_warnings.api.serializers import (
     WarningDetailSerializer,
     WarningSerializer,
 )
-from student_warnings.models import StudentWarning, WarningLevel, WarningRuleType
+from student_warnings.models import StudentWarning, WarningLevel, WarningRuleType, WarningStatus
 from student_warnings.selectors.eligibility import (
     eligibility_dashboard,
     evaluate_student_warning_eligibility,
     get_warning_current_metric,
 )
 from student_warnings.services import issuance as issuance_service
+from student_warnings.services.exports import warning_workbook_response
 from student_warnings.services.rules import get_rules_map, update_rules
 from students.models import Student
 
@@ -74,6 +78,34 @@ def _warning_row(warning: StudentWarning) -> dict:
         "voided_by": _membership_name(warning.voided_by_membership),
         "void_reason": warning.void_reason,
     }
+
+
+def _warning_history(request):
+    queryset = StudentWarning.objects.filter(school=request.school)
+    for param, field in (("student", "student_id"), ("academic_year", "academic_year_id")):
+        value = request.query_params.get(param)
+        if value:
+            try:
+                identifier = int(value)
+                if not 0 < identifier < 2**63:
+                    raise ValueError
+            except ValueError:
+                raise ApiError("VALIDATION_ERROR", "قيمة الفلتر الرقمية غير صحيحة.") from None
+            queryset = queryset.filter(**{field: identifier})
+    for field, choices in (
+        ("warning_type", WarningRuleType.values),
+        ("status", WarningStatus.values),
+    ):
+        value = request.query_params.get(field)
+        if value:
+            if value not in choices:
+                raise ApiError("VALIDATION_ERROR", "قيمة الفلتر غير معروفة.")
+            queryset = queryset.filter(**{field: value})
+    return queryset.select_related(
+        "academic_year",
+        "issued_by_membership__user", "issued_by_membership__staff_profile",
+        "voided_by_membership__user", "voided_by_membership__staff_profile",
+    ).order_by("-issued_at", "-id")
 
 
 class WarningRulesView(SchoolScopedAPIView):
@@ -127,6 +159,7 @@ class WarningEligibilityView(SchoolScopedAPIView):
                 rule_type=rule_type,
                 grade_id=_int("grade"),
                 section_id=_int("section"),
+                student_id=_int("student"),
                 status_filter=status_filter,
                 page=_int("page") or 1,
                 page_size=_int("page_size") or 25,
@@ -152,22 +185,61 @@ class WarningsView(SchoolScopedAPIView):
 
     @extend_schema(responses=WarningSerializer(many=True))
     def get(self, request: Request) -> Response:
-        queryset = StudentWarning.objects.filter(school=request.school).select_related(
-            "issued_by_membership__user", "issued_by_membership__staff_profile",
-            "voided_by_membership__user", "voided_by_membership__staff_profile",
-        ).order_by("-issued_at", "-id")
         student_id = request.query_params.get("student")
-        if student_id:
-            queryset = queryset.filter(student_id=student_id)
-        warning_type = request.query_params.get("warning_type")
-        if warning_type in WarningRuleType.values:
-            queryset = queryset.filter(warning_type=warning_type)
-        status_value = request.query_params.get("status")
-        if status_value in ("ISSUED", "VOIDED"):
-            queryset = queryset.filter(status=status_value)
+        can_download = any(role in WARNING_WRITE_ROLES for role in request.school_roles)
+        if not student_id and not can_download:
+            raise ApiError(
+                "PERMISSION_DENIED", "يمكنك مراجعة الإنذارات من ملف الطالب.", status_code=403
+            )
+        queryset = _warning_history(request)
+        if can_download:
+            ready_document = GeneratedDocument.objects.filter(
+                school=request.school, warning_id=OuterRef("pk"), status=DocumentStatus.READY,
+            ).exclude(file="").order_by("-id").values("id")[:1]
+            queryset = queryset.annotate(ready_document_id=Subquery(ready_document))
         paginator = DefaultPagination()
         page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response([_warning_row(w) for w in page])
+        response = paginator.get_paginated_response(
+            [
+                {
+                    **_warning_row(w),
+                    "academic_year": w.academic_year.name,
+                    "document_id": getattr(w, "ready_document_id", None)
+                    if w.status == WarningStatus.ISSUED
+                    else None,
+                }
+                for w in page
+            ]
+        )
+        if student_id:
+            counts = queryset.filter(status=WarningStatus.ISSUED).order_by().values("warning_type")
+            response.data["issued_counts"] = {
+                row["warning_type"]: row["total"] for row in counts.annotate(total=Count("id"))
+            }
+        return response
+
+
+class WarningsExportView(SchoolScopedAPIView):
+    read_roles = WARNING_WRITE_ROLES
+    write_roles = WARNING_WRITE_ROLES
+
+    @extend_schema(
+        responses={
+            (
+                200,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ): OpenApiTypes.BINARY
+        }
+    )
+    def get(self, request: Request) -> HttpResponse:
+        queryset = _warning_history(request)
+        return warning_workbook_response(
+            school_name=request.school.name,
+            rows=(
+                {**_warning_row(warning), "academic_year": warning.academic_year.name}
+                for warning in queryset.iterator(chunk_size=500)
+            ),
+        )
 
 
 class WarningIssueView(SchoolScopedAPIView):
@@ -213,9 +285,10 @@ class WarningDetailView(SchoolScopedAPIView):
         return Response({
             **_warning_row(warning),
             "academic_year": warning.academic_year.name,
-            # القيمة الحالية منفصلة عن Snapshot — عذر لاحق يغيرها ولا يمس الإنذار
+            # القيمة الحالية مستقلة عن لقطة الإصدار حتى إذا أُلغي الإنذار تلقائيًا.
             "current_metric_value": current,
             "metric_drifted": current != warning.metric_value_at_issue,
+            "detail_rows": warning.detail_rows_snapshot or [],
             "snapshot": {
                 "full_absence_days": warning.full_absence_days_at_issue,
                 "unexcused_full_absence_days": warning.unexcused_full_absence_days_at_issue,

@@ -61,6 +61,7 @@ function cameraErrorMessage(error: unknown): string {
 /** ماسح QR متعدد المنصات عبر ZXing؛ يدعم Safari وChrome مع بديل التقاط صورة. */
 export function QrScanner({ onToken, onClose }: QrScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
   const deliveredRef = useRef(false);
   const onTokenRef = useRef(onToken);
@@ -74,6 +75,10 @@ export function QrScanner({ onToken, onClose }: QrScannerProps) {
   useEffect(() => {
     onTokenRef.current = onToken;
   }, [onToken]);
+
+  useEffect(() => {
+    closeButton.current?.focus();
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -199,16 +204,16 @@ export function QrScanner({ onToken, onClose }: QrScannerProps) {
   };
 
   return (
-    <section className="overflow-hidden rounded-3xl border border-slate-200 bg-slate-950 shadow-xl" data-testid="qr-scanner">
+    <section id="teacher-qr-scanner" aria-labelledby="teacher-qr-title" className="teacher-scroll-target mx-auto w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-950" data-testid="qr-scanner">
       <header className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 text-white">
         <div className="flex items-center gap-2.5">
           <span className="grid size-9 place-items-center rounded-xl bg-teal-400/15 text-teal-200"><ScanLine aria-hidden size={19} /></span>
-          <div><h3 className="text-sm font-black">مسح رمز الفصل</h3><p className="text-[11px] text-slate-400">الكاميرا الخلفية تعمل تلقائيًا</p></div>
+          <h2 id="teacher-qr-title" className="text-sm font-bold">مسح رمز الفصل</h2>
         </div>
-        <button type="button" aria-label="إغلاق الماسح" onClick={onClose} className="grid size-9 place-items-center rounded-xl bg-white/5 text-slate-300 transition hover:bg-white/10 hover:text-white"><X aria-hidden size={18} /></button>
+        <button type="button" ref={closeButton} aria-label="إغلاق الماسح" onClick={onClose} className="grid size-11 place-items-center rounded-xl bg-white/5 text-slate-200 transition hover:bg-white/10 hover:text-white"><X aria-hidden size={18} /></button>
       </header>
 
-      <div className="relative mx-auto aspect-[4/5] w-full max-w-md overflow-hidden bg-black sm:aspect-square">
+      <div className="relative mx-auto aspect-square w-full max-w-sm overflow-hidden bg-black">
         <video ref={videoRef} className="size-full object-cover" muted playsInline autoPlay data-testid="qr-video" />
 
         <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(0,0,0,.32),rgba(0,0,0,.08),rgba(0,0,0,.32))]" />
@@ -246,7 +251,7 @@ export function QrScanner({ onToken, onClose }: QrScannerProps) {
           {status === "scanning" ? "ضع الرمز كاملًا داخل الإطار وسيتم فتح الفصل تلقائيًا." : "يمكنك استخدام صورة محفوظة أو التقاط صورة جديدة للرمز."}
         </p>
         {error && status !== "error" && <p className="rounded-xl bg-amber-400/10 px-3 py-2 text-xs font-bold text-amber-200" role="alert">{error}</p>}
-        <label className="mx-auto inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-black text-white ring-1 ring-white/15 transition hover:bg-white/15">
+        <label className="mx-auto inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-bold text-white ring-1 ring-white/15 transition focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-teal-300 hover:bg-white/15">
           {imageBusy ? <LoaderCircle aria-hidden size={17} className="animate-spin" /> : <ImagePlus aria-hidden size={17} />}
           {imageBusy ? "جارٍ قراءة الصورة..." : "التقاط صورة أو اختيارها"}
           <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(event) => void scanImage(event)} disabled={imageBusy} aria-label="التقاط صورة لرمز QR" />

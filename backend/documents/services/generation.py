@@ -13,9 +13,8 @@
 import hashlib
 from functools import wraps
 
-from django.conf import settings
 from django.core.files.base import ContentFile
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, transaction
 from django.template.loader import render_to_string
 from django.utils import timezone as dj_timezone
 
@@ -31,45 +30,20 @@ from documents.models import (
 )
 from documents.pdf import MIME_PDF, PdfEngineUnavailable, render_pdf
 from documents.render_assets import render_assets
+from documents.render_slots import pdf_render_slot
 from documents.services import snapshots as snapshot_service
 from documents.templates_registry import template_for, template_of
 from student_warnings.models import StudentWarning, WarningStatus
 from subscriptions.entitlements import lock_school_capacity, require_storage_capacity
 
 DOCUMENT_NOT_FOUND = ApiError("DOCUMENT_NOT_FOUND", "المستند غير موجود.", status_code=404)
-PDF_RENDER_LOCK_NAMESPACE = 1_901_202_600
 
 
 def _with_render_slot(func):
     @wraps(func)
     def wrapped(*args, **kwargs):
-        if connection.vendor != "postgresql":
+        with pdf_render_slot():
             return func(*args, **kwargs)
-
-        slot = None
-        with connection.cursor() as cursor:
-            for candidate in range(settings.PDF_RENDER_CONCURRENCY):
-                cursor.execute(
-                    "SELECT pg_try_advisory_lock(%s)",
-                    [PDF_RENDER_LOCK_NAMESPACE + candidate],
-                )
-                if cursor.fetchone()[0]:
-                    slot = candidate
-                    break
-        if slot is None:
-            raise ApiError(
-                "PDF_GENERATION_BUSY",
-                "خدمة إنشاء المستندات مشغولة حالياً، حاول مرة أخرى بعد قليل.",
-                status_code=429,
-            )
-        try:
-            return func(*args, **kwargs)
-        finally:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "SELECT pg_advisory_unlock(%s)",
-                    [PDF_RENDER_LOCK_NAMESPACE + slot],
-                )
 
     return wrapped
 

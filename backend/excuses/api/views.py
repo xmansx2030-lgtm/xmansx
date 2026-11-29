@@ -298,16 +298,15 @@ class ExcuseCancelView(SchoolScopedAPIView):
         _get_excuse(request.school, excuse_id)
         serializer = DecisionReasonSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        coverage_service.cancel_excuse(
+        _, restored_warning = coverage_service.cancel_excuse(
             excuse_id=excuse_id,
             school=request.school,
             membership=request.membership,
             reason=serializer.validated_data["reason"],
             request=request,
         )
-        return Response(
-            serialize_excuse_detail(_get_excuse(request.school, excuse_id, for_detail=True))
-        )
+        detail = serialize_excuse_detail(_get_excuse(request.school, excuse_id, for_detail=True))
+        return Response({**detail, "restored_warning": restored_warning})
 
 
 class ExcuseAttachmentsView(SchoolScopedAPIView):

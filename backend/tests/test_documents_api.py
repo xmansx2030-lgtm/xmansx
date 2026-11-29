@@ -168,6 +168,27 @@ def test_preview_then_generate_warning_document(role_client, env):
 
 
 @requires_pdf
+def test_manager_can_issue_a_report_for_another_period(role_client, env):
+    manager = login(role_client, env, ["SCHOOL_MANAGER"])
+    student = env["students"][0]
+    payload = {"student_id": student.id, "document_type": "ABSENCE_DETAIL_REPORT"}
+
+    first = json_post(manager, GENERATE_URL, {
+        **payload, "from_date": DAY.isoformat(), "to_date": DAY.isoformat(),
+    })
+    assert first.status_code == 201
+
+    next_period = {**payload, "from_date": DAY2.isoformat(), "to_date": DAY2.isoformat()}
+    preview = json_post(manager, PREVIEW_URL, next_period)
+    assert preview.status_code == 200
+    assert preview.json()["already_exists"] is False
+
+    second = json_post(manager, GENERATE_URL, next_period)
+    assert second.status_code == 201
+    assert first.json()["id"] != second.json()["id"]
+
+
+@requires_pdf
 def test_client_snapshot_values_are_ignored(role_client, env):
     """البند 92: قيم اللقطة المرسلة من العميل لا تصل إلى المستند."""
     student = env["students"][0]

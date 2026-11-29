@@ -148,6 +148,26 @@ def test_options_endpoint_restricts_teacher_categories(api_env):
     assert "ATTENDANCE" in {c["value"] for c in vice_options["categories"]}
     assert vice_options["can_assign"] is True
 
+    counselor = api_env["counselor_client"]
+    assert counselor.get(f"{BASE}options/").status_code == 403
+    filters = counselor.get(f"{BASE}options/?purpose=filter")
+    assert filters.status_code == 200
+    assert {category["value"] for category in filters.json()["categories"]} == {
+        "ATTENDANCE", "ACADEMIC", "CLASSROOM_BEHAVIOR", "SOCIAL", "OTHER",
+    }
+    assert all("reasons" not in category for category in filters.json()["categories"])
+    report_filters = counselor.get(f"{BASE}options/?purpose=report").json()
+    assert set(report_filters) == {"categories"}
+    attendance = next(
+        category for category in report_filters["categories"] if category["value"] == "ATTENDANCE"
+    )
+    assert any(reason["value"] == "REPEATED_ABSENCE" for reason in attendance["reasons"])
+    teacher_report_filters = api_env["teacher_client"].get(f"{BASE}options/?purpose=report").json()
+    teacher_report_categories = {
+        category["value"] for category in teacher_report_filters["categories"]
+    }
+    assert "ATTENDANCE" not in teacher_report_categories
+
 
 @pytest.mark.django_db
 def test_referral_student_search_is_filtered_and_privacy_limited(api_env):

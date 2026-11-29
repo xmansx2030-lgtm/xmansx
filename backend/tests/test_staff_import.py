@@ -54,6 +54,95 @@ def run_import(client, rows):
 
 
 @pytest.mark.django_db
+def test_correcting_staff_preview_rechecks_both_duplicate_rows(role_client):
+    client, _, _ = role_client(["SCHOOL_MANAGER"])
+    job_id = upload(client, [
+        staff_row("المعلم الأول", "0559990044", "T-44"),
+        staff_row("المعلم الثاني", "0559990044", "T-45"),
+        staff_row("جوال غير صالح", "123", "T-46"),
+    ]).json()["id"]
+    url = f"{IMPORTS_URL}{job_id}/"
+    assert process(client, job_id).status_code == 202
+    ready = client.get(url).json()
+    assert ready["summary"]["duplicates"] == 2
+
+    invalid = client.patch(f"{url}rows/3/", {"mobile": "123"}, content_type="application/json")
+    assert invalid.status_code == 400
+    assert invalid.json()["code"] == "INVALID_MOBILE"
+    assert client.get(url).json()["summary"]["duplicates"] == 2
+
+    response = client.patch(f"{url}rows/3/", {"mobile": "٠٥٥٩٩٩٠٠٤٥"},
+                            content_type="application/json")
+    assert response.status_code == 200
+    assert response.json()["job"]["summary"]["duplicates"] == 0
+    assert response.json()["job"]["summary"]["new"] == 2
+    assert "0559990045" not in response.content.decode()
+    assert "+966559990045" not in response.content.decode()
+    assert not User.objects.filter(mobile="+966559990045").exists()
+
+    partial = client.patch(f"{url}rows/4/", {"job_title": "معلم"},
+                           content_type="application/json")
+    assert partial.json()["row"]["error_codes"] == ["INVALID_MOBILE"]
+    reviewed = client.get(f"{url}preview/?category=NOT_APPLIED").json()
+    assert [row["row_number"] for row in reviewed["results"]] == [4]
+    stale = client.post(f"{url}commit/", {"preview_revision": ready["preview_revision"]},
+                        content_type="application/json")
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "STAFF_IMPORT_PREVIEW_STALE"
+
+
+@pytest.mark.django_db
+def test_completed_staff_report_correction_uses_separate_draft(role_client):
+    client, school, _ = role_client(["SCHOOL_MANAGER"])
+    other_client, _, _ = role_client(["SCHOOL_MANAGER"])
+    initial = run_import(client, [
+        staff_row("اسم معتمد", "0559990047"),
+        staff_row("اسم بلا جوال", ""),
+        staff_row("", "0559990049"),
+    ]).json()
+    url = f"{IMPORTS_URL}{initial['id']}/"
+    patch_data = {"full_name": "اسم مصحح", "mobile": "0559990048", "employee_number": "T-48"}
+    assert initial["summary"]["created"] == 1
+    assert other_client.patch(f"{url}rows/3/", patch_data,
+                              content_type="application/json").status_code == 404
+    assert client.patch(f"{url}rows/2/", patch_data,
+                        content_type="application/json").status_code == 409
+    before = client.get(f"{url}preview/?category=NOT_APPLIED").json()
+    assert "اسم بلا جوال" not in str(before)
+    assert "0559990049" not in str(before)
+
+    response = client.patch(f"{url}rows/3/", patch_data, content_type="application/json")
+    assert response.status_code == 200
+    draft = response.json()["job"]
+    draft_url = f"{IMPORTS_URL}{draft['id']}/"
+    assert draft["source_import_id"] == initial["id"]
+    assert draft["total_rows"] == 1
+    assert not User.objects.filter(mobile="+966559990048").exists()
+    assert process(client, draft["id"]).status_code == 409
+    reopened = client.get(url).json()
+    assert reopened["correction_job_id"] == draft["id"]
+    assert "new_credentials" not in reopened
+    pending = client.get(f"{url}preview/?category=NOT_APPLIED").json()
+    assert pending["results"][0]["data"]["in_correction_draft"] is True
+    second = client.patch(f"{url}rows/4/", {"full_name": "اسم ثان", "mobile": "0559990049"},
+                          content_type="application/json")
+    assert second.json()["job"]["id"] == draft["id"]
+    assert second.json()["job"]["total_rows"] == 2
+
+    committed = client.post(f"{draft_url}commit/")
+    assert committed.status_code == 200
+    assert [row["row_number"] for row in committed.json()["new_credentials"]] == [3, 4]
+    assert committed.json()["summary"]["created"] == 2
+    assert StaffProfile.objects.filter(school=school, display_name="اسم معتمد").count() == 1
+    final_report = client.get(f"{url}preview/?category=NOT_APPLIED").json()
+    assert all(row["data"]["corrected"] for row in final_report["results"])
+    assert client.get(url).json()["correction_job_id"] is None
+    assert client.get(url).json()["corrected_count"] == 2
+    assert client.patch(f"{url}rows/3/", patch_data,
+                        content_type="application/json").status_code == 409
+
+
+@pytest.mark.django_db
 def test_new_teacher_full_chain(role_client):
     """جديد: User + عضوية + دور TEACHER + Profile + كلمة مؤقتة تعمل + إجبار التغيير."""
     client, school, _ = role_client(["SCHOOL_MANAGER"])
@@ -64,11 +153,13 @@ def test_new_teacher_full_chain(role_client):
     credentials = body["new_credentials"]
     assert len(credentials) == 1
     temp_password = credentials[0]["temporary_password"]
-    assert temp_password == "0559990001"
+    assert len(temp_password) >= 20
+    assert temp_password != "0559990001"
 
     user = User.objects.get(mobile="+966559990001")
     assert user.must_change_password is True
     assert user.check_password(temp_password)
+    assert not user.check_password("0559990001")
     membership = SchoolMembership.objects.get(user=user, school=school)
     assert membership.status == MembershipStatus.ACTIVE
     assert membership.role_codes() == ["TEACHER"]
@@ -121,7 +212,14 @@ def test_ministry_teacher_report_detects_header_row_and_imports(role_client):
     assert User.objects.filter(
         mobile__in=["+966559990016", "+966559990017"]
     ).count() == 2
-    assert User.objects.get(mobile="+966559990016").check_password("0559990016")
+    credentials = {
+        item["row_number"]: item["temporary_password"]
+        for item in committed.json()["new_credentials"]
+    }
+    teacher = User.objects.get(mobile="+966559990016")
+    assert teacher.check_password(credentials[16])
+    assert not teacher.check_password("0559990016")
+    assert credentials[16] != credentials[17]
     assert StaffProfile.objects.filter(school=school).count() >= 2
 
 
@@ -263,6 +361,54 @@ def test_duplicate_mobile_in_file_and_invalid_rows(role_client):
     assert summary["new"] == 1
     assert summary["duplicates"] == 2
     assert summary["errors"] == 2
+    response = client.post(f"{IMPORTS_URL}{job['id']}/commit/")
+    assert response.status_code == 200
+    committed = response.json()
+    assert committed["total_rows"] == 5
+    assert committed["summary"]["applied_rows"] == 1
+    assert committed["has_review_report"] is True
+    assert "review_rows" not in committed["summary"]
+    reopened = client.get(f"{IMPORTS_URL}{job['id']}/").json()
+    assert "new_credentials" not in reopened
+    report = client.get(f"{IMPORTS_URL}{job['id']}/preview/?category=NOT_APPLIED").json()
+    assert report["count"] == 4
+    assert {row["row_number"] for row in report["results"]} == {3, 4, 5, 6}
+    assert all(set(row["data"]) == {"membership_status"} for row in report["results"])
+    assert "0559990009" not in str(report)
+
+
+@pytest.mark.django_db
+def test_headers_without_staff_rows_do_not_create_a_successful_import(role_client):
+    client, _, _ = role_client(["SCHOOL_MANAGER"])
+    job = upload(client, []).json()
+    assert process(client, job["id"]).status_code == 202
+    failed = client.get(f"{IMPORTS_URL}{job['id']}/").json()
+    assert failed["status"] == "FAILED"
+    assert failed["error_code"] == "IMPORT_EMPTY_FILE"
+    assert client.post(f"{IMPORTS_URL}{job['id']}/commit/").status_code == 409
+
+
+@pytest.mark.django_db
+def test_employee_number_conflicts_skip_only_the_affected_staff_rows(role_client):
+    client, school, _ = role_client(["SCHOOL_MANAGER"])
+    original = run_import(client, [staff_row("صاحب الرقم", "0559980101", "T-EXISTING")])
+    assert original.status_code == 200
+    job = upload(client, [
+        staff_row("رقم موظف آخر", "0559980102", "T-EXISTING"),
+        staff_row("تكرار ألف", "0559980103", "T-DUP"),
+        staff_row("تكرار باء", "0559980104", "T-DUP"),
+        staff_row("صف صالح", "0559980105", "T-NEW"),
+    ]).json()
+    assert process(client, job["id"]).status_code == 202
+    rejected = client.get(f"{IMPORTS_URL}{job['id']}/preview/?category=NOT_APPLIED").json()
+    assert [row["error_codes"] for row in rejected["results"]] == [
+        ["EMPLOYEE_NUMBER_IN_USE"], ["DUPLICATE_EMPLOYEE_NUMBER"], ["DUPLICATE_EMPLOYEE_NUMBER"],
+    ]
+    response = client.post(f"{IMPORTS_URL}{job['id']}/commit/")
+    assert response.status_code == 200
+    assert response.json()["summary"]["applied_rows"] == 1
+    numbers = StaffProfile.objects.filter(school=school).values_list("employee_number", flat=True)
+    assert set(numbers) == {"T-EXISTING", "T-NEW"}
 
 
 @pytest.mark.django_db

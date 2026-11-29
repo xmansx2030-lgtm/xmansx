@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
   CheckCircle2,
@@ -94,7 +94,7 @@ export function MorningPage() {
   const summaryQuery = useQuery({
     queryKey: schoolScopedKey(schoolId, "morning", "summary", date),
     queryFn: ({ signal }) => getMorningSummary(date, signal),
-    enabled: schoolId > 0,
+    enabled: schoolId > 0 && Boolean(date),
     refetchInterval: isToday ? morningPollInterval : false,
     refetchIntervalInBackground: false,
   });
@@ -134,7 +134,7 @@ export function MorningPage() {
         description={`تسجيل وقت الوصول الفعلي ${studentPluralLabel(schoolType) === "الطالبات" ? "للطالبات" : "للطلاب"} وحساب التأخر تلقائيًا ضمن تكليف مستقل لا يغيّر أدوار الموظف أو مهامه الأصلية.`}
         tone="operational"
         badge={isDelegatedOperator ? "تكليف نشط" : isToday ? "تحديث مباشر" : "سجل تاريخي"}
-        actions={<label className="flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-sm font-bold text-white ring-1 ring-white/15"><CalendarDays aria-hidden size={17} /><span className="sr-only">التاريخ</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="min-h-11 border-white/20 bg-white text-slate-950" data-testid="morning-date" /></label>}
+        actions={<label className="flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-sm font-bold text-white ring-1 ring-white/15"><CalendarDays aria-hidden size={17} /><span className="sr-only">التاريخ</span><input type="date" value={date} max={todayIso()} onChange={(e) => setDate(e.target.value)} className="min-h-11 border-white/20 bg-white text-slate-950" data-testid="morning-date" /></label>}
       />
 
       {!online && (
@@ -189,7 +189,8 @@ export function MorningPage() {
         </div>
       </section>
 
-      {tab === "today" && (
+      {tab !== "history" && !date && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">اختر تاريخًا لعرض بيانات الوصول.</p>}
+      {tab === "today" && date && (
         <div id="morning-tabpanel-today" role="tabpanel" aria-labelledby="morning-tab-today" tabIndex={0} className="space-y-4">
           {summaryQuery.isPending && <Spinner />}
           {summaryQuery.isError && (
@@ -197,7 +198,7 @@ export function MorningPage() {
               <ErrorState error={summaryQuery.error} />
             </section>
           )}
-          {isDelegatedOperator && <ManualArrivalCard date={date} onDone={refresh} online={online} />}
+          {isDelegatedOperator && <ManualArrivalCard key={`${schoolId}:${date}`} date={date} onDone={refresh} online={online} />}
           {summaryQuery.isSuccess && (
             <section className="grid grid-cols-2 gap-3 sm:grid-cols-5" data-testid="morning-kpis">
               {(
@@ -224,11 +225,11 @@ export function MorningPage() {
             <ShieldCheck aria-hidden size={18} className="mt-0.5 shrink-0 text-teal-700" />
             <p>عدم وجود بصمة لا يعني غياب {studentLabel(schoolType, true)}؛ الغياب الرسمي يبقى من تحضير الحصص «حاضر/غائب» فقط.</p>
           </div>
-          {!isDelegatedOperator && <ManualArrivalCard date={date} onDone={refresh} online={online} />}
+          {!isDelegatedOperator && <ManualArrivalCard key={`${schoolId}:${date}`} date={date} onDone={refresh} online={online} />}
         </div>
       )}
 
-      {tab === "late" && <div id="morning-tabpanel-late" role="tabpanel" aria-labelledby="morning-tab-late" tabIndex={0}><LateTab date={date} schoolId={schoolId} onChanged={refresh} /></div>}
+      {tab === "late" && date && <div id="morning-tabpanel-late" role="tabpanel" aria-labelledby="morning-tab-late" tabIndex={0}><LateTab key={`${schoolId}:${date}`} date={date} schoolId={schoolId} onChanged={refresh} /></div>}
       {tab === "history" && <div id="morning-tabpanel-history" role="tabpanel" aria-labelledby="morning-tab-history" tabIndex={0}><HistoryTab schoolId={schoolId} /></div>}
     </div>
   );
@@ -242,8 +243,16 @@ function ManualArrivalCard({ date, onDone, online }: { date: string; onDone: (st
   const schoolType = useMe().data?.active_school?.school_type ?? "BOYS";
   const [student, setStudent] = useState<{ id: number; name: string } | null>(null);
   const [time, setTime] = useState(currentTime);
-  const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const arrivalMutation = useMutation({
+    mutationFn: createManualArrival,
+    onSuccess: (arrival, variables) => {
+      setSaved(arrival.status === "LATE" ? `سجل — متأخر ${arrival.counted_late_minutes} دقيقة` : "سجل — في الوقت");
+      setStudent(null);
+      setTime(currentTime());
+      onDone(variables.student_id);
+    },
+  });
 
   return (
     <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg shadow-slate-950/5" data-testid="manual-arrival-card">
@@ -254,7 +263,7 @@ function ManualArrivalCard({ date, onDone, online }: { date: string; onDone: (st
         <div>
           <p className="mb-2 text-sm font-black text-slate-800">1. اختر {studentLabel(schoolType, true)}</p>
           {student ? (
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-3 text-sm"><span><CheckCircle2 aria-hidden size={17} className="ml-2 inline text-teal-700" /><b>{student.name}</b></span><button type="button" className="min-h-11 rounded-lg px-3 font-bold text-teal-800 hover:bg-white" onClick={() => setStudent(null)}>تغيير</button></div>
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-3 text-sm"><span><CheckCircle2 aria-hidden size={17} className="me-2 inline text-teal-700" /><b>{student.name}</b></span><Button size="sm" variant="ghost" disabled={arrivalMutation.isPending} onClick={() => setStudent(null)}>تغيير</Button></div>
           ) : (
             <StudentPicker
               searchEndpoint="/morning/students/search/"
@@ -264,30 +273,17 @@ function ManualArrivalCard({ date, onDone, online }: { date: string; onDone: (st
           )}
         </div>
         <label className="block max-w-sm text-sm font-black text-slate-800">2. وقت الوصول الفعلي
-          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} className="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-base font-black tabular-nums" data-testid="manual-arrival-time" />
+          <input type="time" value={time} disabled={arrivalMutation.isPending} onChange={(e) => setTime(e.target.value)} className="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-base font-black tabular-nums" data-testid="manual-arrival-time" />
         </label>
         <Button
           className="min-h-12 w-full text-base sm:w-auto"
           disabled={!student || !time || !online}
+          loading={arrivalMutation.isPending}
+          loadingLabel="جارٍ تسجيل الوصول..."
           onClick={() => {
-            setError(null);
+            if (!student) return;
             setSaved(null);
-            void createManualArrival({
-              student_id: student!.id,
-              date,
-              arrival_time: time,
-            })
-              .then((arrival) => {
-                setSaved(
-                  arrival.status === "LATE"
-                    ? `سجل — متأخر ${arrival.counted_late_minutes} دقيقة`
-                    : "سجل — في الوقت",
-                );
-                setStudent(null);
-                setTime(currentTime());
-                onDone(student!.id);
-              })
-              .catch(setError);
+            arrivalMutation.mutate({ student_id: student.id, date, arrival_time: time });
           }}
           data-testid="save-manual-arrival"
         >
@@ -298,7 +294,7 @@ function ManualArrivalCard({ date, onDone, online }: { date: string; onDone: (st
           {saved}
         </p>
       )}
-      {error != null && <ErrorState error={error} />}
+      {arrivalMutation.isError && <ErrorState error={arrivalMutation.error} />}
       </div>
     </section>
   );
@@ -319,7 +315,15 @@ function LateTab({
   const [correcting, setCorrecting] = useState<number | null>(null);
   const [correctTime, setCorrectTime] = useState("07:00");
   const [correctReason, setCorrectReason] = useState("");
-  const [error, setError] = useState<unknown>(null);
+  const correction = useMutation({
+    mutationFn: ({ arrivalId, time, reason }: { arrivalId: number; studentId: number; time: string; reason: string }) =>
+      correctArrival(arrivalId, { arrival_time: time, reason }),
+    onSuccess: (_arrival, variables) => {
+      setCorrecting(null);
+      setCorrectReason("");
+      onChanged(variables.studentId);
+    },
+  });
 
   const lateQuery = useQuery({
     queryKey: schoolScopedKey(schoolId, "morning", "late", date, search, page),
@@ -347,7 +351,7 @@ function LateTab({
           </span>
         )}
       </section>
-      {error != null && <ErrorState error={error} />}
+      {correction.isError && <ErrorState error={correction.error} />}
       {lateQuery.isPending && <Spinner />}
       {lateQuery.isError && <ErrorState error={lateQuery.error} />}
       {lateQuery.isSuccess && (
@@ -380,6 +384,7 @@ function LateTab({
                       <input
                         type="time"
                         value={correctTime}
+                        disabled={correction.isPending}
                         onChange={(e) => setCorrectTime(e.target.value)}
                         aria-label="وقت الوصول المصحح"
                         className="min-h-11 rounded-xl border border-slate-300 px-2 py-1 text-sm"
@@ -387,6 +392,7 @@ function LateTab({
                       />
                       <input
                         value={correctReason}
+                        disabled={correction.isPending}
                         onChange={(e) => setCorrectReason(e.target.value)}
                         placeholder="السبب"
                         aria-label="سبب التصحيح"
@@ -394,26 +400,16 @@ function LateTab({
                         data-testid="correct-reason"
                       />
                       <Button
-                        disabled={!correctReason.trim()}
-                        onClick={() => {
-                          setError(null);
-                          void correctArrival(row.arrival_id, {
-                            arrival_time: correctTime,
-                            reason: correctReason.trim(),
-                          })
-                            .then(() => {
-                              setCorrecting(null);
-                              setCorrectReason("");
-                              onChanged(row.student_id);
-                            })
-                            .catch(setError);
-                        }}
+                        disabled={!correctTime || !correctReason.trim()}
+                        loading={correction.isPending}
+                        loadingLabel="جارٍ الحفظ..."
+                        onClick={() => correction.mutate({ arrivalId: row.arrival_id, studentId: row.student_id, time: correctTime, reason: correctReason.trim() })}
                         className="min-h-11"
                         data-testid="save-correction"
                       >
                         حفظ
                       </Button>
-                      <Button variant="secondary" className="min-h-11" onClick={() => setCorrecting(null)}>
+                      <Button variant="secondary" className="min-h-11" disabled={correction.isPending} onClick={() => { correction.reset(); setCorrecting(null); }}>
                         إلغاء
                       </Button>
                     </span>
@@ -421,9 +417,12 @@ function LateTab({
                     <Button
                       variant="secondary"
                       className="w-full md:w-auto"
+                      disabled={correction.isPending}
                       onClick={() => {
+                        correction.reset();
                         setCorrecting(row.arrival_id);
                         setCorrectTime(row.arrival_time);
+                        setCorrectReason("");
                       }}
                       data-testid={`correct-${row.student_id}`}
                     >

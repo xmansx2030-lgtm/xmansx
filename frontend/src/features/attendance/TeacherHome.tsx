@@ -10,7 +10,7 @@ import {
   Search,
   Send,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { adaptivePollingInterval, POLLING } from "@/app/polling";
@@ -43,6 +43,7 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
   const me = useMe();
   const schoolType = me.data?.active_school?.school_type ?? "BOYS";
   const [scanning, setScanning] = useState(false);
+  const scanButton = useRef<HTMLButtonElement>(null);
   const [sectionSearch, setSectionSearch] = useState("");
   const [visibleSectionCount, setVisibleSectionCount] = useState(INITIAL_VISIBLE_SECTIONS);
 
@@ -101,28 +102,43 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
     <div className="ds-page">
       <PageHeader
         icon={BookOpenCheck}
-        eyebrow={`مساحة ${roleLabel("TEACHER", schoolType)} اليومية`}
+        eyebrow={`مساحة ${roleLabel("TEACHER", schoolType)}`}
         title={`مرحبًا ${me.data?.name ?? "بك"}`}
-        description="ابدأ التحضير بسرعة عبر مسح رمز الفصل، أو اختر الفصل يدويًا عند الحاجة."
+        description="امسح رمز الفصل أو اختره من القائمة لبدء التحضير."
         tone="teacher"
-        badge={me.data?.active_school?.name ?? roleLabel("TEACHER", schoolType)}
-        meta={period ? <><Clock3 aria-hidden size={14} /> {period.name} · <span dir="ltr">{period.start_time} – {period.end_time}</span></> : "تظهر الحصة الحالية تلقائيًا حسب جدول المدرسة"}
         actions={
-          <Button
-            variant="secondary"
-            onClick={() => setScanning((value) => !value)}
-            className="w-full justify-center border-white/15 !bg-white !text-slate-950 shadow-lg hover:!bg-slate-50 sm:w-auto"
-          >
-            <ScanLine aria-hidden size={18} /> {scanning ? "إغلاق الماسح" : "مسح رمز الفصل"}
-          </Button>
+          <>
+            <Button
+              ref={scanButton}
+              onClick={() => setScanning((value) => !value)}
+              aria-expanded={scanning}
+              aria-controls="teacher-qr-scanner"
+              className="w-full sm:w-auto"
+            >
+              <ScanLine aria-hidden size={18} /> {scanning ? "إغلاق الماسح" : "مسح رمز الفصل"}
+            </Button>
+            <a href="#teacher-sections" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-teal-800 hover:bg-teal-50 sm:w-auto">
+              <GraduationCap aria-hidden size={17} /> اختيار الفصل
+            </a>
+          </>
         }
         testId="teacher-workspace-header"
       />
 
+      {scanning && (
+        <QrScanner
+          onToken={(token) => navigate(`/qr/${encodeURIComponent(token)}`)}
+          onClose={() => {
+            setScanning(false);
+            scanButton.current?.focus();
+          }}
+        />
+      )}
+
       <PendingAttendance />
 
       <section
-        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
+        className="teacher-panel p-4 sm:p-5"
         data-testid="current-period-card"
       >
         {periodQuery.isPending && <Spinner label="جارٍ تحديد الحصة الحالية..." />}
@@ -132,14 +148,14 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
             <div className="flex min-w-0 items-center gap-3">
               <span className="grid size-11 place-items-center rounded-2xl bg-emerald-50 text-emerald-700"><Clock3 aria-hidden size={21} /></span>
               <div className="min-w-0">
-              <p className="text-xs font-bold text-slate-500">الحصة الحالية</p>
-              <p className="mt-0.5 text-lg font-black text-slate-900" data-testid="current-period-name">
-                {period.name}
-              </p>
+                <p className="text-xs font-bold text-slate-500">الحصة الحالية</p>
+                <p className="mt-0.5 text-lg font-black text-slate-900" data-testid="current-period-name">
+                  {period.name}
+                </p>
               </div>
             </div>
-            <p className="rounded-xl bg-slate-100 px-3 py-2 text-center text-sm font-bold text-slate-700 sm:text-start" dir="ltr">
-              {period.start_time} – {period.end_time}
+            <p className="teacher-status self-start sm:self-auto">
+              <bdi dir="ltr">{period.start_time} – {period.end_time}</bdi>
             </p>
           </div>
         )}
@@ -149,19 +165,17 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
       </section>
 
       <section
-        className="overflow-hidden rounded-2xl border border-teal-100 bg-white shadow-sm"
+        className="teacher-panel overflow-hidden"
         data-testid="teacher-attention-summary"
         aria-labelledby="teacher-attention-title"
       >
-        <div className="flex flex-col gap-3 border-b border-teal-100 bg-gradient-to-l from-teal-50 to-white p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="teacher-panel-heading flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-teal-600 text-white shadow-sm">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-900">
               <BellRing aria-hidden size={21} />
             </span>
             <div>
-              <p className="text-xs font-bold text-teal-700">تنبيهات وإجراءات</p>
-              <h2 id="teacher-attention-title" className="text-lg font-black text-slate-900">متابعة اليوم</h2>
-              <p className="mt-0.5 text-xs leading-5 text-slate-500">ابدأ بما ينتظر ردك، ثم راجع التحويلات التي ما زالت قيد المتابعة.</p>
+              <h2 id="teacher-attention-title" className="text-lg font-bold text-slate-900">متابعة اليوم</h2>
             </div>
           </div>
           <span
@@ -170,7 +184,7 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
           >
             {followUpsQuery.isPending || referralsQuery.isPending
               ? "جارٍ التحديث"
-              : attentionCount > 0
+              : followUpsQuery.isError || referralsQuery.isError ? "تعذر تحديث الملخص" : attentionCount > 0
                 ? `${attentionCount} بندًا للمتابعة`
                 : "لا توجد بنود عاجلة"}
           </span>
@@ -185,7 +199,7 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
               <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-amber-700 shadow-sm"><MessageSquareReply aria-hidden size={19} /></span>
               <span className="min-w-0"><strong className="block text-sm text-slate-900">طلبات تحتاج ردك</strong><span className="mt-1 block text-xs leading-5 text-slate-600">ملاحظات مهنية طلبها المرشد الطلابي.</span></span>
             </span>
-            <span className="text-2xl font-black text-amber-800">{followUpsQuery.isPending ? "—" : pendingFollowUps}</span>
+            <span className="text-xl font-bold text-amber-900">{followUpsQuery.isSuccess ? pendingFollowUps : "—"}</span>
           </Link>
           <Link
             to="/referrals/mine"
@@ -196,7 +210,7 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
               <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-blue-700 shadow-sm"><Send aria-hidden size={19} /></span>
               <span className="min-w-0"><strong className="block text-sm text-slate-900">تحويلات قيد المتابعة</strong><span className="mt-1 block text-xs leading-5 text-slate-600">تابع الاستلام والمعالجة والإغلاق.</span></span>
             </span>
-            <span className="text-2xl font-black text-blue-800">{referralsQuery.isPending ? "—" : openReferrals}</span>
+            <span className="text-xl font-bold text-teal-900">{referralsQuery.isSuccess ? openReferrals : "—"}</span>
           </Link>
         </div>
         {(followUpsQuery.isError || referralsQuery.isError) && (
@@ -204,24 +218,14 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
         )}
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <section id="teacher-sections" tabIndex={-1} className="teacher-panel teacher-scroll-target p-4 sm:p-5" aria-labelledby="teacher-sections-title">
         <div className="mb-4 flex items-start gap-3">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700"><GraduationCap aria-hidden size={20} /></span>
-          <div><h2 className="text-lg font-black text-slate-900">اختيار الفصل</h2><p className="mt-1 text-xs text-slate-500">جميع الفصول النشطة في المدرسة الحالية.</p></div>
+          <h2 id="teacher-sections-title" className="self-center text-lg font-bold text-slate-900">اختيار الفصل</h2>
         </div>
-
-        {scanning && (
-          <div className="mb-4">
-            <QrScanner
-              onToken={(token) => navigate(`/qr/${encodeURIComponent(token)}`)}
-              onClose={() => setScanning(false)}
-            />
-          </div>
-        )}
 
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <p className="text-sm font-medium text-slate-700">أو اختر الفصل يدويًا</p>
             {sectionsQuery.isSuccess && (
               <p className="mt-1 text-xs text-slate-500" aria-live="polite">
                 {sectionSearch.trim()
@@ -276,7 +280,7 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
               <li key={section.id}>
                 <button
                   type="button"
-                  className="group flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-gradient-to-b from-white to-slate-50 p-4 text-start shadow-sm transition-all hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md"
+                  className="teacher-list-item group flex min-h-16 w-full items-center justify-between gap-3 p-3 text-start"
                   onClick={() => navigate(`/attendance/section/${section.id}`, {
                     state: { attendanceSource: "SECTION_LIST" },
                   })}
@@ -291,7 +295,7 @@ export function TeacherHome({ activeSchoolId }: TeacherHomeProps) {
         )}
         {sectionsQuery.isSuccess && hiddenSectionsCount > 0 && (
           <div className="mt-4 flex flex-col items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-center">
-            <p className="text-xs font-medium text-slate-500">يُعرض {visibleSections.length} من {filteredSections.length} فصلًا لتبقى الصفحة سريعة وواضحة.</p>
+            <p className="text-xs font-medium text-slate-600">يُعرض {visibleSections.length} من {filteredSections.length} فصلًا.</p>
             <Button
               variant="secondary"
               onClick={() => setVisibleSectionCount((count) => count + SECTION_PAGE_SIZE)}

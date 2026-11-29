@@ -172,12 +172,9 @@ describe("counselor dashboard (Phase 14)", () => {
     expect(await screen.findByTestId("kpi-open_cases")).toHaveTextContent("3");
     expect(screen.getByTestId("kpi-waiting_teacher_response")).toHaveTextContent("1");
     expect(screen.getByTestId("kpi-new_referrals")).toHaveTextContent("2");
-    expect(screen.getByTestId("counselor-workspace-header")).toHaveTextContent(
-      "2 إحالة جديدة · 4 إجراءات مستحقة · 1 بانتظار رد معلم",
-    );
     const attention = screen.getByTestId("counselor-attention-summary");
-    expect(screen.getByTestId("counselor-attention-total")).toHaveTextContent("7 تحتاج انتباهك");
-    expect(within(attention).getByRole("link", { name: /إحالات جديدة/ })).toHaveAttribute("href", "/referrals");
+    expect(within(attention).getByRole("link", { name: /إحالات جديدة/ })).toHaveAttribute("href", "/referrals?status=REFERRED");
+    expect(within(attention).getByRole("button", { name: /إجراءات مستحقة/ })).toHaveTextContent("4");
     const row = await screen.findByTestId("case-row-7");
     expect(row).toHaveTextContent("محمد أحمد");
     expect(row).toHaveTextContent("متابعة جارية");
@@ -206,12 +203,20 @@ describe("counselor dashboard (Phase 14)", () => {
       expect(url).toContain("sort=oldest_unattended");
     });
     expect(await screen.findByTestId("no-cases")).toBeInTheDocument();
+    const due = screen.getByRole("button", { name: /إجراءات مستحقة/ });
+    await user.click(due);
+    expect(due).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => {
+      expect(calls.at(-1)?.url).toContain("attention=due");
+      expect(calls.at(-1)?.url).toContain("status=live");
+    });
   });
 
   it("hides the counselor dashboard link from the teacher", async () => {
     mockApi({ "/auth/me/": { body: roleMe(["TEACHER"]) } });
     renderApp("/");
-    expect(await screen.findByRole("link", { name: "طلبات المتابعة" })).toBeInTheDocument();
+    const navigation = await screen.findByRole("navigation", { name: "التنقل الرئيسي" });
+    expect(within(navigation).getByRole("link", { name: "طلبات المتابعة" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "الإرشاد" })).not.toBeInTheDocument();
   });
 
@@ -433,9 +438,15 @@ describe("case detail (Phase 14)", () => {
 
     renderApp("/counselor/cases/7");
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByTestId("closure-reason"), "GOALS_MET");
+    const close = await screen.findByTestId("close-case");
+    expect(close).toBeDisabled();
+    await user.selectOptions(screen.getByTestId("closure-reason"), "GOALS_MET");
     await user.selectOptions(screen.getByTestId("closure-improvement"), "IMPROVED");
-    await user.click(screen.getByTestId("close-case"));
+    await user.click(close);
+    expect(calls.some((call) => call.url.includes("/close/"))).toBe(false);
+    const dialog = within(screen.getByRole("dialog"));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "العودة للملف" })).toHaveFocus());
+    await user.click(dialog.getByTestId("confirm-close-case"));
 
     await waitFor(() => {
       const post = calls.find((call) => call.url.includes("/close/"));
@@ -457,7 +468,7 @@ describe("case detail (Phase 14)", () => {
     expect(screen.queryByTestId("case-actions")).not.toBeInTheDocument();
     expect(screen.queryByTestId("close-case")).not.toBeInTheDocument();
     expect(screen.getByText("سجل الجلسات")).toBeInTheDocument();
-    expect(screen.getByText("راجع اللقاءات والاتصالات الموثقة دون تعديل.")).toBeInTheDocument();
+    expect(screen.getByText("اللقاءات والاتصالات الموثقة")).toBeInTheDocument();
     expect(screen.getByText("خطة المتابعة", { selector: "span" })).toBeInTheDocument();
     expect(screen.getByText("طلبات المعلمين", { selector: "span" })).toBeInTheDocument();
     expect(screen.queryByText("وثّق جلسة")).not.toBeInTheDocument();

@@ -395,6 +395,10 @@ describe("student documents tab (Phase 12)", () => {
       "href",
       "/api/v1/documents/41/download/?inline=1",
     );
+    expect(within(row).getByRole("link", { name: "تنزيل PDF" })).toHaveAttribute(
+      "href",
+      "/api/v1/documents/41/download/",
+    );
   });
 
   it("provides saved print copies beyond the first page", async () => {

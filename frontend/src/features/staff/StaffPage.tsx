@@ -118,10 +118,8 @@ export function StaffPage() {
         badge={!isManager ? <span className="inline-flex items-center gap-1.5"><CircleUserRound aria-hidden size={14} /> عرض الدليل فقط</span> : undefined}
         actions={isManager ? (
           <div className="flex flex-wrap gap-2">
-              <Link to="/staff/import">
-                <Button variant="headerGhost">
-                  <Upload aria-hidden size={17} /> استيراد
-                </Button>
+              <Link to="/staff/import" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 py-2 text-sm font-bold text-white ring-1 ring-white/20 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-white">
+                <Upload aria-hidden size={17} /> استيراد
               </Link>
               <Button variant="header" onClick={() => setManualOpen(true)}>
                 <Plus aria-hidden size={17} /> إدخال يدوي

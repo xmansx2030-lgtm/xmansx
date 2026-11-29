@@ -79,6 +79,15 @@ export interface TodayOperations {
   operational_state?: "IDLE" | "IN_PROGRESS" | "ON_TRACK" | "ACTION_REQUIRED";
   headline?: string;
   updated_at?: string;
+  daily_preparation?: {
+    status: "AVAILABLE" | "BEFORE_FIRST_PERIOD" | "NO_SCHEDULE";
+    sections_without_records: {
+      section_id: number;
+      section_name: string;
+      grade_name: string;
+      department: string;
+    }[];
+  };
   live_attendance?: {
     status: "AVAILABLE" | "NO_ACTIVE_PERIOD";
     total_students: number;
@@ -217,6 +226,7 @@ export interface AttentionResponse {
   counts: Record<string, number>;
   items: AttentionItem[];
   item_cap_per_kind: number;
+  vice_scope?: { grades: number; sections: number };
 }
 
 export interface SetupReadinessStep {

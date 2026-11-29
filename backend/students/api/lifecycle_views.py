@@ -94,22 +94,26 @@ class InactiveStudentsView(SchoolScopedAPIView):
                 )
             ).order_by("full_name")
 
-        missing_last_import = bool(request.query_params.get("missing_last_import"))
+        import_job_id = request.query_params.get("import_job_id")
+        missing_last_import = (
+            bool(request.query_params.get("missing_last_import")) or import_job_id is not None
+        )
         missing_ids: list[int] = []
         if missing_last_import:
             from students.models import ImportJobStatus, StudentImportJob
 
-            last_job = (
-                StudentImportJob.objects.filter(
-                    school=request.school, status=ImportJobStatus.COMPLETED
-                )
-                .order_by("-id")
-                .first()
+            jobs = StudentImportJob.objects.filter(
+                school=request.school, status=ImportJobStatus.COMPLETED
             )
+            if import_job_id is not None:
+                job_id = serializers.IntegerField(min_value=1).run_validation(import_job_id)
+                selected_job = get_object_or_404(jobs, id=job_id)
+            else:
+                selected_job = jobs.order_by("-id").first()
             # ‏missing_ids قائمة كاملة؛ missing_names مقتطعة للعرض — الاعتماد عليها
             # كان يُسقط طلابًا في المدارس التي يتجاوز فيها المفقودون حد الاقتطاع.
             # (‏fallback لوظائف استيراد أقدم من هذا الحقل)
-            summary = last_job.summary if last_job else {}
+            summary = selected_job.summary if selected_job else {}
             missing_ids = summary.get("missing_ids") or [
                 m["student_id"] for m in summary.get("missing_names", [])
             ]

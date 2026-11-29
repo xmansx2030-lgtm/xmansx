@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, BriefcaseBusiness, CalendarClock, CheckCircle2, CircleDot, ClipboardCheck, Inbox, ListFilter, MessageSquareReply, ShieldCheck, Sparkles, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, BriefcaseBusiness, CalendarClock, CheckCircle2, CircleDot, ClipboardCheck, Inbox, ListFilter, MessageSquareReply, ShieldCheck, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { ErrorState } from "@/components/ErrorState";
 import { MetricCard } from "@/components/MetricCard";
 import { PageHeader } from "@/components/PageHeader";
+import { Pagination } from "@/components/Pagination";
 import { Spinner } from "@/components/Spinner";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import { getCases, getCounselorDashboard } from "@/features/counseling/api";
@@ -16,12 +17,9 @@ import { useActiveSchoolId } from "@/features/settings/hooks";
 import { roleLabel, studentLabel } from "@/utils/roles";
 
 const KPI_CARDS: { key: keyof import("@/features/counseling/api").DashboardKpis; label: string; icon: LucideIcon; tone: "teal" | "blue" | "amber" | "red" | "violet" | "neutral" }[] = [
-  { key: "new_referrals", label: "إحالات جديدة", icon: Inbox, tone: "blue" },
   { key: "open_cases", label: "حالات مفتوحة", icon: CircleDot, tone: "teal" },
   { key: "under_assessment", label: "قيد الدراسة", icon: ClipboardCheck, tone: "violet" },
   { key: "follow_up_active", label: "تحت المتابعة", icon: ShieldCheck, tone: "teal" },
-  { key: "waiting_teacher_response", label: "بانتظار رد معلم", icon: MessageSquareReply, tone: "amber" },
-  { key: "due_activities", label: "إجراءات مستحقة", icon: CalendarClock, tone: "red" },
   { key: "closed_this_month", label: "أغلقت هذا الشهر", icon: CheckCircle2, tone: "neutral" },
   { key: "family_pending_actions", label: "بانتظار إجراء الأسرة", icon: MessageSquareReply, tone: "amber" },
   { key: "family_overdue_actions", label: "متابعة الأسرة المتأخرة", icon: CalendarClock, tone: "red" },
@@ -52,16 +50,22 @@ const PRIORITY_STYLES: Record<string, string> = {
 
 const dashboardPollInterval = adaptivePollingInterval(POLLING.counselorDashboard);
 const casesPollInterval = adaptivePollingInterval(POLLING.counselorCases);
+const UNREAD_REFERRALS = "/referrals?status=REFERRED";
+type Attention = "" | "due" | "teacher";
+const CASE_QUEUE_LABELS = { due: "حالات بإجراءات مستحقة", teacher: "حالات بانتظار رد المعلم" };
 
 /** لوحة المرشد: مؤشرات + قائمة الحالات بفلاترها وترتيبها (البنود 56-61). */
 export function CounselorDashboardPage() {
   const schoolId = useActiveSchoolId();
   const me = useMe();
   const schoolType = me.data?.active_school?.school_type ?? "BOYS";
+  const roles = me.data?.roles ?? [];
+  const deputyReadOnly = roles.includes("VICE_PRINCIPAL") && !roles.includes("COUNSELOR") && !roles.includes("SCHOOL_MANAGER");
   const [status, setStatus] = useState("live");
   const [category, setCategory] = useState("");
   const [sort, setSort] = useState("recent");
   const [page, setPage] = useState(1);
+  const [attention, setAttention] = useState<Attention>("");
 
   const kpis = useQuery({
     queryKey: schoolScopedKey(schoolId, "counselor-dashboard"),
@@ -72,8 +76,8 @@ export function CounselorDashboardPage() {
     refetchOnWindowFocus: "always",
   });
   const cases = useQuery({
-    queryKey: schoolScopedKey(schoolId, "counselor-cases", status, category, sort, page),
-    queryFn: ({ signal }) => getCases({ status, category, sort, page }, signal),
+    queryKey: schoolScopedKey(schoolId, "counselor-cases", status, category, sort, page, attention),
+    queryFn: ({ signal }) => getCases({ status, category, sort, page, attention }, signal),
     enabled: schoolId > 0,
     refetchInterval: casesPollInterval,
     refetchIntervalInBackground: false,
@@ -88,36 +92,60 @@ export function CounselorDashboardPage() {
   const newReferrals = kpis.data?.new_referrals ?? 0;
   const dueActivities = kpis.data?.due_activities ?? 0;
   const waitingTeacherResponse = kpis.data?.waiting_teacher_response ?? 0;
-  const familyOverdue = kpis.data?.family_overdue_actions ?? 0;
-  const needsAttention = newReferrals + dueActivities + waitingTeacherResponse + familyOverdue;
-  const hasActiveFilters = status !== "live" || category !== "" || sort !== "recent";
+  const hasActiveFilters = status !== "live" || category !== "" || sort !== "recent" || attention !== "";
 
   const resetFilters = () => {
     setStatus("live");
     setCategory("");
     setSort("recent");
     setPage(1);
+    setAttention("");
   };
 
   return (
     <div className="ds-page">
       <PageHeader
         icon={BriefcaseBusiness}
-        eyebrow={`مساحة ${roleLabel("COUNSELOR", schoolType)}`}
+        eyebrow={deputyReadOnly ? `متابعة ${roleLabel("VICE_PRINCIPAL", schoolType)}` : `مساحة ${roleLabel("COUNSELOR", schoolType)}`}
         title="لوحة الإرشاد الطلابي"
-        description="صندوق عمل موحّد للإحالات والحالات وخطط المتابعة، مرتب حسب ما يحتاج إلى تدخل أولًا."
+        description={deputyReadOnly ? "تابع حالات الإرشاد في المدرسة وراجع حالة استلام الإحالات." : "استلم الإحالات المسندة إليك وتابع الحالات وخططها من مكان واحد."}
         tone="counselor"
-        badge={me.data?.active_school?.name ?? roleLabel("COUNSELOR", schoolType)}
-        meta={`${newReferrals} إحالة جديدة · ${dueActivities} إجراءات مستحقة · ${waitingTeacherResponse} بانتظار رد ${roleLabel("TEACHER", schoolType)}`}
+        badge={deputyReadOnly ? "عرض إشرافي" : me.data?.active_school?.name ?? roleLabel("COUNSELOR", schoolType)}
         actions={<Link to="/referrals" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-slate-950 shadow-lg transition hover:bg-slate-50"><Inbox aria-hidden size={18} /> صندوق الإحالات</Link>}
         testId="counselor-workspace-header"
       />
+
+      <section aria-labelledby="counselor-queue-title" className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+        <h2 id="counselor-queue-title" className="text-xl font-black text-slate-900">أولويات المتابعة</h2>
+        <div className="mt-4 grid gap-3 lg:grid-cols-3" data-testid="counselor-attention-summary">
+          <Link to={UNREAD_REFERRALS} className="flex min-w-0 items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4 text-blue-900 transition-colors hover:bg-blue-100">
+            <Inbox aria-hidden className="size-5 shrink-0" />
+            <span className="min-w-0 flex-1 text-sm font-bold">{deputyReadOnly ? "بانتظار استلام المرشد" : "إحالات جديدة"}<span className="mt-1 block text-xs font-normal">بانتظار تأكيد الاستلام</span></span>
+            <strong data-testid="kpi-new_referrals" className="text-2xl tabular-nums">{newReferrals}</strong>
+            <ArrowLeft aria-hidden className="size-4 shrink-0" />
+          </Link>
+          {([
+            { key: "due", count: dueActivities, label: "إجراءات مستحقة", icon: CalendarClock, testId: "kpi-due_activities" },
+            { key: "teacher", count: waitingTeacherResponse, label: `بانتظار رد ${roleLabel("TEACHER", schoolType)}`, icon: MessageSquareReply, testId: "kpi-waiting_teacher_response" },
+          ] as const).map(({ key, count: total, label, icon: Icon, testId }) => (
+            <button key={key} type="button" aria-pressed={attention === key} onClick={() => {
+              resetFilters();
+              setAttention(attention === key ? "" : key);
+            }} className="flex min-w-0 items-center gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-start text-teal-900 transition-colors hover:bg-teal-100 aria-pressed:border-teal-700 aria-pressed:ring-1 aria-pressed:ring-teal-700">
+              <Icon aria-hidden className="size-5 shrink-0" />
+              <span className="min-w-0 flex-1 text-sm font-bold">{label}<span className="mt-1 block text-xs font-normal">عرض الحالات المرتبطة</span></span>
+              <strong data-testid={testId} className="text-2xl tabular-nums">{total}</strong>
+              <ListFilter aria-hidden className="size-4 shrink-0" />
+            </button>
+          ))}
+        </div>
+      </section>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="counselor-kpis">
         {KPI_CARDS.map((card) => (
           <MetricCard
             key={card.key}
-            label={card.key === "waiting_teacher_response" ? `بانتظار رد ${roleLabel("TEACHER", schoolType)}` : card.label}
+            label={card.label}
             value={kpis.data?.[card.key] ?? 0}
             icon={card.icon}
             tone={card.tone}
@@ -129,45 +157,11 @@ export function CounselorDashboardPage() {
       <Link to="/parent-management?tab=publications" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900">متابعة توصيات الأسرة وتفاعل ولي الأمر</Link>
 
       <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
-        <div className="grid gap-4 border-b border-slate-100 bg-gradient-to-l from-teal-50 via-white to-violet-50 px-4 py-4 sm:px-5 lg:grid-cols-[1fr_auto] lg:items-center">
-          <div className="flex items-start gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-slate-950 text-teal-200 shadow-lg shadow-slate-950/10"><Sparkles aria-hidden size={18} /></span>
-            <div>
-              <p className="text-xs font-bold text-teal-800">بداية منظمة</p>
-              <h2 className="mt-0.5 font-black text-slate-900">ركّز على الإجراء التالي</h2>
-              <p className="mt-1 text-xs leading-5 text-slate-600">{needsAttention > 0 ? `لديك ${needsAttention} بندًا يحتاج متابعة؛ راجع الإحالات والإجراءات والردود وتوصيات الأسرة المتأخرة.` : "لا توجد إجراءات عاجلة الآن؛ راجع الحالات النشطة لضمان استمرارية المتابعة."}</p>
-            </div>
-          </div>
-          <div className="inline-flex items-center gap-2 self-start rounded-full bg-white/90 px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 lg:self-auto" data-testid="counselor-attention-total">
-            <TriangleAlert aria-hidden size={15} className={needsAttention > 0 ? "text-amber-600" : "text-teal-700"} />
-            {needsAttention > 0 ? `${needsAttention} تحتاج انتباهك` : "صندوق العمل مستقر"}
-          </div>
-          </div>
-          {needsAttention > 0 && (
-            <div className="grid gap-2 border-t border-slate-100 bg-white/75 px-4 py-3 text-xs sm:grid-cols-2 xl:grid-cols-4 sm:px-5" data-testid="counselor-attention-summary">
-              <Link to="/referrals" className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50 px-3 font-bold text-blue-900 transition hover:border-blue-200 hover:bg-blue-100">
-                <span className="inline-flex items-center gap-2"><Inbox aria-hidden size={16} /> إحالات جديدة</span>
-                <strong className="text-base">{newReferrals}</strong>
-              </Link>
-              <div className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-red-100 bg-red-50 px-3 font-bold text-red-900">
-                <span className="inline-flex items-center gap-2"><CalendarClock aria-hidden size={16} /> إجراءات مستحقة</span>
-                <strong className="text-base">{dueActivities}</strong>
-              </div>
-              <div className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-amber-100 bg-amber-50 px-3 font-bold text-amber-900">
-                <span className="inline-flex items-center gap-2"><MessageSquareReply aria-hidden size={16} /> بانتظار رد {roleLabel("TEACHER", schoolType)}</span>
-                <strong className="text-base">{waitingTeacherResponse}</strong>
-              </div>
-              <Link to="/parent-management?tab=publications" className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-red-100 bg-red-50 px-3 font-bold text-red-900">
-                <span className="inline-flex items-center gap-2"><CalendarClock aria-hidden size={16} /> متابعة الأسرة المتأخرة</span>
-                <strong className="text-base">{familyOverdue}</strong>
-              </Link>
-            </div>
-          )}
         <div className="p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="grid size-8 place-items-center rounded-lg bg-slate-100 text-slate-600"><ListFilter aria-hidden size={16} /></span>
-              <div><h3 className="text-sm font-black text-slate-900">تنظيم صندوق الحالات</h3><p className="text-xs text-slate-500">المرشحات لا تغيّر بيانات الحالة.</p></div>
+              <div><h2 className="font-black text-slate-900">{attention ? CASE_QUEUE_LABELS[attention] : "حالات المتابعة"}</h2><p aria-live="polite" className="mt-0.5 text-xs text-slate-600">{cases.isSuccess ? `${count} حالة` : ""}</p></div>
             </div>
             {hasActiveFilters && <button type="button" onClick={resetFilters} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold text-teal-800 transition hover:bg-teal-50"><X aria-hidden size={15} /> مسح المرشحات</button>}
           </div>
@@ -179,11 +173,12 @@ export function CounselorDashboardPage() {
             value={status}
             onChange={(event) => {
               setStatus(event.target.value);
+              setAttention("");
               setPage(1);
             }}
             className="w-full rounded-xl border border-slate-300 px-3 py-2"
           >
-            <option value="live">الحالات الحية</option>
+            <option value="live">الحالات النشطة</option>
             <option value="OPEN">مفتوحة</option>
             <option value="UNDER_ASSESSMENT">قيد الدراسة</option>
             <option value="FOLLOW_UP_ACTIVE">متابعة جارية</option>
@@ -218,7 +213,7 @@ export function CounselorDashboardPage() {
           <select
             data-testid="case-sort"
             value={sort}
-            onChange={(event) => setSort(event.target.value)}
+            onChange={(event) => { setSort(event.target.value); setPage(1); }}
             className="w-full rounded-xl border border-slate-300 px-3 py-2"
           >
             <option value="recent">الأحدث نشاطًا</option>
@@ -230,11 +225,15 @@ export function CounselorDashboardPage() {
         </div>
       </section>
 
-      {cases.isError && <ErrorState error={cases.error} />}
       {cases.isPending ? (
         <Spinner />
+      ) : cases.isError ? (
+        <div className="space-y-3">
+          <ErrorState error={cases.error} />
+          <button type="button" onClick={() => void cases.refetch()} className="min-h-11 rounded-xl border border-slate-200 bg-white px-4 font-bold text-teal-800">إعادة تحميل الحالات</button>
+        </div>
       ) : rows.length === 0 ? (
-        <EmptyState title="لا توجد حالات مطابقة" description="جرّب تغيير الفلاتر، أو راجع صندوق الإحالات الجديدة لبدء حالة متابعة." testId="no-cases" />
+        <EmptyState title={hasActiveFilters ? "لا توجد حالات مطابقة" : "لا توجد حالات نشطة"} description={hasActiveFilters ? "جرّب تغيير المرشحات لعرض حالات أخرى." : "تظهر الحالات هنا بعد فتح ملف متابعة من إحالة مستلمة."} testId="no-cases" />
       ) : (
         <>
         <div className="hidden overflow-x-auto overscroll-x-contain rounded-3xl border border-slate-200 bg-white shadow-sm lg:block" role="region" aria-label="جدول حالات الإرشاد" tabIndex={0}>
@@ -293,29 +292,7 @@ export function CounselorDashboardPage() {
         </>
       )}
 
-      {count > rows.length && (
-        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-sm shadow-sm">
-          <button
-            type="button"
-            onClick={() => setPage((value) => Math.max(1, value - 1))}
-            disabled={page === 1}
-            className="min-h-10 rounded-xl border border-slate-300 px-3 disabled:opacity-50"
-          >
-            السابق
-          </button>
-          <span>
-            صفحة {page} — الإجمالي {count}
-          </span>
-          <button
-            type="button"
-            onClick={() => setPage((value) => value + 1)}
-            disabled={rows.length === 0}
-            className="min-h-10 rounded-xl border border-slate-300 px-3 disabled:opacity-50"
-          >
-            التالي
-          </button>
-        </div>
-      )}
+      <Pagination page={page} onChange={setPage} hasNext={Boolean(cases.data?.next)} hasPrevious={page > 1} />
     </div>
   );
 }

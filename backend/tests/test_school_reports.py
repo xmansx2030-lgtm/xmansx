@@ -40,7 +40,9 @@ def report_env(make_school, role_client):
         status=AcademicYearStatus.ACTIVE,
     )
     grade = Grade.objects.create(school=school, name="الأول", code="G1", sequence=1)
-    section = Section.objects.create(school=school, grade=grade, name="أ", code="A")
+    section = Section.objects.create(
+        school=school, grade=grade, name="أ", code="A", department="المسار العام"
+    )
     student = Student.objects.create(
         school=school,
         national_id_encrypted="encrypted",
@@ -119,9 +121,12 @@ def test_manager_and_vice_principal_receive_filtered_absence_report(report_env):
         response = client.get(url)
         assert response.status_code == 200
         assert response.json()["summary"]["students"] == 1
-        assert response.json()["results"][0]["full_name"] == "طالب التقرير"
-        assert response.json()["results"][0]["guardian_mobile"] == "0550000001"
-        assert response.json()["results"][0]["unexcused_absent_periods"] == 5
+        row = response.json()["results"][0]
+        assert row["full_name"] == "طالب التقرير"
+        assert row["guardian_mobile"] == "0550000001"
+        assert row["unexcused_absent_periods"] == 5
+        assert row["section_id"] == report_env["section"].id
+        assert row["section_department"] == "المسار العام"
 
 
 @pytest.mark.django_db
@@ -274,11 +279,12 @@ def test_teacher_cannot_access_school_reports(role_client):
         assert client.get(f"/api/v1/reports/{path}/?preset=TODAY").status_code == 403
         assert client.get(f"/api/v1/reports/{path}/?preset=TODAY&_export_all=1").status_code == 403
         assert client.get(f"/api/v1/reports/{path}/export.xlsx?preset=TODAY").status_code == 403
+        assert client.get(f"/api/v1/reports/{path}/export.pdf?preset=TODAY").status_code == 403
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("kind", ["absence", "lateness", "referrals"])
-def test_print_snapshot_returns_all_151_filtered_results_above_page_cap(report_env, kind):
+def test_print_and_pdf_include_all_151_filtered_results(report_env, kind, monkeypatch):
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
     env = report_env
@@ -376,6 +382,13 @@ def test_print_snapshot_returns_all_151_filtered_results_above_page_cap(report_e
         f"/api/v1/reports/{kind}/?from_date={TODAY}&to_date={TODAY}"
         f"&grade={grade.id}&section={section.id}&{filters}&page=2&page_size=25"
     )
+    rendered = []
+
+    def render_pdf(html):
+        rendered.append(html)
+        return b"%PDF-1.7"
+
+    monkeypatch.setattr("school_dashboard.pdf_exports.render_pdf", render_pdf)
     for client in (env["manager"], env["vice"]):
         with CaptureQueriesContext(connection) as queries:
             screen = client.get(url)
@@ -396,6 +409,15 @@ def test_print_snapshot_returns_all_151_filtered_results_above_page_cap(report_e
         own = client.get(url + f"&_export_all=1&student={students[150].id}")
         assert own.status_code == 200
         assert own.json()["count"] == len(own.json()["results"]) == 1
+        download = client.get(url.replace("/?", "/export.pdf?") + "&_export_all=0")
+        assert download.status_code == 200
+        assert download["Content-Type"] == "application/pdf"
+        assert download["Content-Disposition"] == f'attachment; filename="{kind}-report.pdf"'
+        directives = {value.strip() for value in download["Cache-Control"].split(",")}
+        assert {"private", "no-store"} <= directives
+        assert download.content == b"%PDF-1.7"
+        assert all(f"<td>طالب طباعة {i:03d}</td>" in rendered[-1] for i in range(151))
+        assert "<td>طالب طباعة 151</td>" not in rendered[-1]
 
 
 @pytest.fixture(params=[["COUNSELOR"], ["COUNSELOR", "TEACHER"]])
@@ -497,9 +519,32 @@ def test_counselor_excel_exports_all_own_referrals_and_scope(counselor_report_en
 
 
 @pytest.mark.django_db
+def test_counselor_pdf_keeps_the_same_assignment_scope(counselor_report_env, monkeypatch):
+    rendered = []
+
+    def render_pdf(html):
+        rendered.append(html)
+        return b"%PDF-1.7"
+
+    monkeypatch.setattr("school_dashboard.pdf_exports.render_pdf", render_pdf)
+    client = counselor_report_env["client"]
+    url = "/api/v1/reports/referrals/export.pdf?preset=TODAY&page_size=1"
+    assert client.get(url).status_code == 200
+    assert "الإحالات الخاصة بالمرشد" in rendered[-1]
+    assert rendered[-1].count("<td>طالب التقرير</td>") == 1
+    assert "<td>طالب غياب حصة</td>" in rendered[-1]
+    assert "طالب مدرسة أخرى" not in rendered[-1]
+
+    colleague = counselor_report_env["colleague"]
+    assert client.get(url + f"&counselor={colleague.id}").status_code == 200
+    assert "لا توجد نتائج مطابقة للفلاتر الحالية" in rendered[-1]
+
+
+@pytest.mark.django_db
 def test_counselor_cannot_access_executive_reports_or_dashboard(role_client):
     client, _, _ = role_client(["COUNSELOR"])
     for path in ("absence", "lateness"):
         assert client.get(f"/api/v1/reports/{path}/?preset=TODAY").status_code == 403
         assert client.get(f"/api/v1/reports/{path}/export.xlsx?preset=TODAY").status_code == 403
+        assert client.get(f"/api/v1/reports/{path}/export.pdf?preset=TODAY").status_code == 403
     assert client.get("/api/v1/dashboard/overview/?preset=TODAY").status_code == 403

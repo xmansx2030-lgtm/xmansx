@@ -229,36 +229,52 @@ class ReferralKpisView(SchoolScopedAPIView):
 
 
 class ReferralOptionsView(SchoolScopedAPIView):
-    """الفئات والأسباب المسموحة لدور المستخدم — الواجهة تبني القوائم منها."""
+    """خيارات الإنشاء المقيدة بالدور، وتصنيفات فلاتر الصندوق والتقارير."""
 
     read_roles = ALL_SCHOOL_ROLES
     write_roles = ALL_SCHOOL_ROLES
 
     @extend_schema(responses=None)
     def get(self, request):
+        purpose = request.query_params.get("purpose")
+        if purpose == "filter":
+            return Response({
+                "categories": [
+                    {"value": value, "label": label}
+                    for value, label in ReferralCategory.choices
+                ],
+            })
+        if purpose == "report" and set(request.school_roles or []) & {
+            *MANAGE_ROLES, SchoolRole.COUNSELOR,
+        }:
+            return Response({"categories": self._categories(ReferralCategory.values)})
         source_type = referral_service.resolve_source_type(request.school_roles)
         allowed = CATEGORIES_BY_SOURCE[source_type]
         return Response(
             {
                 "source_type": source_type,
                 "can_assign": bool(set(request.school_roles or []) & set(MANAGE_ROLES)),
-                "categories": [
-                    {
-                        "value": category,
-                        "label": ReferralCategory(category).label,
-                        "reasons": [
-                            {"value": reason, "label": ReferralReason(reason).label}
-                            for reason in REASONS_BY_CATEGORY[category]
-                        ],
-                    }
-                    for category in allowed
-                ],
+                "categories": self._categories(allowed),
                 "observation_types": [
                     {"value": value, "label": label}
                     for value, label in ReferralObservationType.choices
                 ],
             }
         )
+
+    @staticmethod
+    def _categories(categories):
+        return [
+            {
+                "value": category,
+                "label": ReferralCategory(category).label,
+                "reasons": [
+                    {"value": reason, "label": ReferralReason(reason).label}
+                    for reason in REASONS_BY_CATEGORY[category]
+                ],
+            }
+            for category in categories
+        ]
 
 
 class ReferralCandidateFilterSerializer(serializers.Serializer):

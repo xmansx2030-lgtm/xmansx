@@ -1,11 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleDot, Filter, Inbox, Send, ShieldCheck, UserRoundCheck } from "lucide-react";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
+import { Button } from "@/components/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorState } from "@/components/ErrorState";
 import { MetricCard } from "@/components/MetricCard";
 import { PageHeader } from "@/components/PageHeader";
+import { Pagination } from "@/components/Pagination";
 import { Spinner } from "@/components/Spinner";
 import { TableShell } from "@/components/TableShell";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
@@ -13,7 +16,7 @@ import {
   type ReferralFilters,
   type ReferralRow,
   getReferralKpis,
-  getReferralOptions,
+  getReferralFilterOptions,
   getReferrals,
 } from "@/features/referrals/api";
 import { ReferralDetailCard } from "@/features/referrals/ReferralDetailCard";
@@ -104,7 +107,7 @@ export function ReferralsTable({
               <td className="col-span-2 p-0 md:table-cell md:p-3">
                 <button
                   type="button"
-                  className="min-h-10 w-full rounded-xl bg-blue-50 px-3 font-bold text-blue-700 transition hover:bg-blue-100 md:w-auto"
+                  className="min-h-11 w-full rounded-xl bg-blue-50 px-3 font-bold text-blue-800 transition hover:bg-blue-100 md:w-auto"
                   onClick={() => onSelect(row.id)}
                   data-testid={`open-referral-${row.id}`}
                   aria-expanded={selectedId === row.id}
@@ -130,8 +133,16 @@ export function ReferralsPage() {
   const schoolId = useActiveSchoolId();
   const schoolType = me.data?.active_school?.school_type ?? "BOYS";
   const queryClient = useQueryClient();
-  const [filters, setFilters] = useState<ReferralFilters>({ page: 1 });
-  const [selected, setSelected] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [otherFilters, setFilters] = useState<ReferralFilters>({ page: 1 });
+  const filters = { ...otherFilters, status: searchParams.get("status") || undefined };
+  const requestedReferral = Number(searchParams.get("referral"));
+  const selected = Number.isSafeInteger(requestedReferral) && requestedReferral > 0 ? requestedReferral : null;
+  const setSelected = (id: number | null) => setSearchParams((previous) => {
+    if (id === null) previous.delete("referral");
+    else previous.set("referral", String(id));
+    return previous;
+  }, { replace: true });
 
   const canRead = me.data?.roles.some((role) => READ_ROLES.includes(role)) ?? true;
 
@@ -141,8 +152,8 @@ export function ReferralsPage() {
     enabled: schoolId > 0 && canRead,
   });
   const options = useQuery({
-    queryKey: schoolScopedKey(schoolId, "referral-options"),
-    queryFn: ({ signal }) => getReferralOptions(signal),
+    queryKey: schoolScopedKey(schoolId, "referral-filter-options"),
+    queryFn: ({ signal }) => getReferralFilterOptions(signal),
     enabled: schoolId > 0 && canRead,
   });
   const list = useQuery({
@@ -154,6 +165,7 @@ export function ReferralsPage() {
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "referrals") });
     queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "referral-kpis") });
+    queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "dashboard", "attention") });
     queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "counselor-dashboard") });
     queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "counselor-cases") });
   };
@@ -169,10 +181,16 @@ export function ReferralsPage() {
       </section>
     );
   }
-  if (list.isError) return <ErrorState error={list.error} />;
-
-  const setFilter = (key: keyof ReferralFilters, value: string) =>
+  const setFilter = (key: keyof ReferralFilters, value: string) => {
+    if (key === "status") {
+      setSearchParams((previous) => {
+        if (value) previous.set("status", value);
+        else previous.delete("status");
+        return previous;
+      }, { replace: true });
+    }
     setFilters((current) => ({ ...current, [key]: value || undefined, page: 1 }));
+  };
 
   return (
     <div className="ds-page">
@@ -199,6 +217,7 @@ export function ReferralsPage() {
           الحالة
           <select
             data-testid="filter-status"
+            value={filters.status ?? ""}
             onChange={(event) => setFilter("status", event.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-2"
           >
@@ -216,6 +235,7 @@ export function ReferralsPage() {
           الفئة
           <select
             data-testid="filter-category"
+            value={filters.category ?? ""}
             onChange={(event) => setFilter("category", event.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-2"
           >
@@ -231,6 +251,7 @@ export function ReferralsPage() {
           المصدر
           <select
             data-testid="filter-source"
+            value={filters.source_type ?? ""}
             onChange={(event) => setFilter("source_type", event.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-2"
           >
@@ -244,6 +265,7 @@ export function ReferralsPage() {
           التعيين
           <select
             data-testid="filter-counselor"
+            value={filters.counselor ?? ""}
             onChange={(event) => setFilter("counselor", event.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-2"
           >
@@ -252,26 +274,49 @@ export function ReferralsPage() {
           </select>
         </label>
         </div>
+        {(filters.status || filters.category || filters.source_type || filters.counselor) && (
+          <Button variant="ghost" className="mt-2" onClick={() => { setFilter("status", ""); setFilters({ page: 1 }); }}>مسح الفلاتر</Button>
+        )}
       </section>
 
       {list.isPending ? (
         <Spinner />
+      ) : list.isError ? (
+        <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+          <ErrorState error={list.error} />
+          <Button variant="secondary" onClick={() => void list.refetch()}>إعادة تحميل الإحالات</Button>
+        </section>
       ) : (
-        <ReferralsTable
-          rows={list.data?.results ?? []}
-          onSelect={(id) => setSelected(selected === id ? null : id)}
-          selectedId={selected}
-          emptyText="لا توجد إحالات مطابقة."
-          testId="referrals-rows"
-          studentTitle={studentLabel(schoolType, true)}
-        />
+        <>
+          <ReferralsTable
+            rows={list.data?.results ?? []}
+            onSelect={(id) => setSelected(selected === id ? null : id)}
+            selectedId={selected}
+            emptyText="لا توجد إحالات مطابقة."
+            testId="referrals-rows"
+            studentTitle={studentLabel(schoolType, true)}
+          />
+          <Pagination
+            page={filters.page ?? 1}
+            hasNext={Boolean(list.data?.next)}
+            hasPrevious={Boolean(list.data?.previous)}
+            onChange={(page) => {
+              setFilters((current) => ({ ...current, page }));
+              if (selected !== null) setSelected(null);
+            }}
+          />
+        </>
       )}
 
       {selected !== null && (
         <ReferralDetailCard
+          key={`${schoolId}-${selected}`}
           referralId={selected}
           onChanged={refresh}
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            document.querySelector<HTMLButtonElement>(`[data-testid="open-referral-${selected}"]`)?.focus();
+            setSelected(null);
+          }}
         />
       )}
     </div>

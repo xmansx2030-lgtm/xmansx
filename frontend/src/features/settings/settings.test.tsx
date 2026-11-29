@@ -51,6 +51,17 @@ describe("SettingsPage", () => {
     expect(screen.getByText("سعد الوكيل")).toBeInTheDocument();
   });
 
+  it("يدعم التنقل بلوحة المفاتيح بين أقسام الإعدادات من الرابط المباشر", async () => {
+    mockApi({ "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) }, "/school/settings/": { body: SETTINGS_BODY } });
+    renderApp("/settings?section=attendance");
+    const attendance = await screen.findByRole("tab", { name: "سياسات الحضور", selected: true });
+    attendance.focus();
+    await userEvent.keyboard("{Home}");
+    const info = await screen.findByRole("tab", { name: "بيانات المدرسة", selected: true });
+    expect(info).toHaveFocus();
+    expect(await screen.findByRole("tabpanel", { name: "بيانات المدرسة" })).toBeVisible();
+  });
+
   it("changes a girls school role labels from the school settings", async () => {
     const { calls } = mockApi({
       "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) },

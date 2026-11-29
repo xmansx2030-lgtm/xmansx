@@ -1,22 +1,54 @@
 import { useQuery } from "@tanstack/react-query";
 import { CalendarDays, Clock3, DoorOpen } from "lucide-react";
+import { useState } from "react";
 
+import { Button } from "@/components/Button";
+import { EmptyState } from "@/components/EmptyState";
 import { ErrorState } from "@/components/ErrorState";
+import { Pagination } from "@/components/Pagination";
 import { Spinner } from "@/components/Spinner";
 import { schoolScopedKey } from "@/features/auth/useMe";
 import { getStudentLeaves } from "@/features/leaves/api";
-import { useActiveSchoolId, useActiveSchoolType } from "@/features/settings/hooks";
+import { LeaveExitReceipt, LeaveStatus } from "@/features/leaves/LeaveStatus";
+import { formatGateTimestamp, formatLeaveTime, getLeaveStage } from "@/features/leaves/presentation";
+import { useActiveSchoolId } from "@/features/settings/hooks";
 
 export function StudentLeavesTab({ studentId }: { studentId: number }) {
   const schoolId = useActiveSchoolId();
-  const schoolType = useActiveSchoolType();
+  const [page, setPage] = useState(1);
   const leaves = useQuery({
-    queryKey: schoolScopedKey(schoolId, "student-leaves", "student", studentId),
-    queryFn: ({ signal }) => getStudentLeaves({ student: studentId }, signal),
+    queryKey: schoolScopedKey(schoolId, "student-leaves", "student", studentId, page),
+    queryFn: ({ signal }) => getStudentLeaves({ student: studentId, page }, signal),
     enabled: schoolId > 0,
   });
-  if (leaves.isPending) return <Spinner />;
-  if (leaves.isError) return <ErrorState error={leaves.error} />;
-  if (leaves.data.results.length === 0) return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center"><DoorOpen aria-hidden size={28} className="mx-auto text-slate-300" /><p className="mt-3 font-bold text-slate-700">لا توجد استئذانات مسجلة {schoolType === "GIRLS" ? "لهذه الطالبة" : "لهذا الطالب"}.</p></div>;
-  return <div className="space-y-3" data-testid="student-leaves-tab">{leaves.data.results.map((leave) => <article key={leave.id} className={`rounded-2xl border p-4 shadow-sm ${leave.status === "ACTIVE" ? "border-blue-100 bg-white" : "border-slate-200 bg-slate-50"}`}><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><strong className="text-slate-900">{leave.weekday_label}</strong><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${leave.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-slate-200 text-slate-600"}`}>{leave.status_label}</span></div><p className="mt-2 text-sm leading-6 text-slate-800">{leave.reason}</p></div><div className="text-end text-xs text-slate-500"><p className="inline-flex items-center gap-1"><CalendarDays aria-hidden size={14} />{leave.leave_date}</p><p className="mt-1 flex items-center justify-end gap-1 font-bold text-blue-800"><Clock3 aria-hidden size={14} />وقت الخروج {leave.leave_time}</p></div></div><p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-500">سجله: {leave.recorded_by_name ?? "—"}{leave.cancellation_reason ? ` · سبب الإلغاء: ${leave.cancellation_reason}` : ""}</p></article>)}</div>;
+
+  if (leaves.isPending) return <Spinner label="جارٍ تحميل سجل الاستئذانات..." />;
+  if (leaves.isError) return <div className="space-y-2"><ErrorState error={leaves.error} /><Button variant="secondary" onClick={() => void leaves.refetch()}>إعادة تحميل السجل</Button></div>;
+  if (leaves.data.count === 0) return <EmptyState icon={DoorOpen} title="لا توجد استئذانات مسجلة" description="تظهر الاستئذانات المعتمدة وتأكيدات الخروج في هذا السجل." />;
+
+  return (
+    <div className="space-y-3" data-testid="student-leaves-tab">
+      <ul className="space-y-3" aria-label="سجل الاستئذانات">
+        {leaves.data.results.map((leave) => (
+          <li key={leave.id} className="ds-surface space-y-3 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-slate-700">
+                <span className="inline-flex items-center gap-1.5"><CalendarDays aria-hidden size={15} />{leave.weekday_label} <time dir="ltr" dateTime={leave.leave_date}>{leave.leave_date}</time></span>
+                <span className="inline-flex items-center gap-1.5"><Clock3 aria-hidden size={15} />الوقت المصرّح به <time dateTime={leave.leave_time}>{formatLeaveTime(leave.leave_time)}</time></span>
+              </div>
+              <LeaveStatus stage={getLeaveStage(leave)} />
+            </div>
+            <p className="break-words text-sm leading-6 text-slate-800">{leave.reason}</p>
+            <p className="break-words text-xs text-slate-600">اعتمده {leave.recorded_by_name ?? "إدارة المدرسة"}</p>
+            {leave.gate_release && <LeaveExitReceipt release={leave.gate_release} />}
+            {leave.cancellation_reason && <div className="space-y-1 rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-900">
+              <p className="break-words font-bold">سبب الإلغاء {leave.cancellation_reason}</p>
+              {leave.cancelled_at && <p>{leave.cancelled_by_name ?? "إدارة المدرسة"} · <time dateTime={leave.cancelled_at}>{formatGateTimestamp(leave.cancelled_at)}</time></p>}
+            </div>}
+          </li>
+        ))}
+      </ul>
+      <Pagination page={page} hasPrevious={Boolean(leaves.data.previous)} hasNext={Boolean(leaves.data.next)} onChange={setPage} />
+    </div>
+  );
 }

@@ -112,6 +112,7 @@ export interface ReferralDetail extends ReferralRow {
   can_start_vice_review: boolean;
   can_forward_to_counselor: boolean;
   can_acknowledge: boolean;
+  can_open_counseling_case: boolean;
   can_close: boolean;
   description: string;
   snapshot_at_referral: ReferralMetrics;
@@ -184,6 +185,12 @@ export const getReferrals = (filters: ReferralFilters = {}, signal?: AbortSignal
 
 export const getMyReferrals = (filters: ReferralFilters = {}, signal?: AbortSignal) =>
   apiRequest<Paginated<ReferralRow>>(`/referrals/mine/${query(filters)}`, { signal });
+
+export const getReferralFilterOptions = (signal?: AbortSignal) =>
+  apiRequest<{ categories: ReferralOption[] }>("/referrals/options/?purpose=filter", { signal });
+
+export const getReferralReportOptions = (signal?: AbortSignal) =>
+  apiRequest<{ categories: ReferralCategoryOption[] }>("/referrals/options/?purpose=report", { signal });
 
 export const getReferralCandidates = (
   filters: { search?: string; grade?: number; section?: number; page?: number } = {},

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
   Download,
@@ -30,7 +30,7 @@ import { getAttendanceSections } from "@/features/attendance/api";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import {
   getCounselors,
-  getReferralOptions,
+  getReferralReportOptions,
   type ReferralRow,
 } from "@/features/referrals/api";
 import {
@@ -38,6 +38,7 @@ import {
   downloadAbsenceReportExcel,
   downloadLatenessReportExcel,
   downloadReferralsReportExcel,
+  downloadReportPdf,
   getLatenessReport,
   getReferralsReport,
   type AbsenceRow,
@@ -83,6 +84,12 @@ function todayIso(offsetDays = 0) {
   const date = new Date();
   date.setDate(date.getDate() + offsetDays);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function customDateError({ preset, fromDate, toDate }: CommonReportFilters) {
+  if (preset !== "CUSTOM") return;
+  if (!fromDate || !toDate) return "حدّد تاريخ البداية والنهاية.";
+  if (fromDate > toDate) return "تاريخ البداية بعد تاريخ النهاية.";
 }
 
 function formatDate(value?: string) {
@@ -154,6 +161,7 @@ export function ReportsPage() {
     toDate: todayIso(),
   });
   const [selectedStudent, setSelectedStudent] = useState<StudentRow | null>(null);
+  const [filterReset, setFilterReset] = useState(0);
   const [isPrinting, setIsPrinting] = useState(false);
   const [clearedReports, setClearedReports] = useState<Record<Tab, boolean>>({
     absence: false,
@@ -182,6 +190,7 @@ export function ReportsPage() {
     (section) => !draft.grade || section.grade_id === draft.grade,
   );
   const selectedSection = sectionsQuery.data?.find((section) => section.id === draft.section);
+  const dateError = customDateError(draft);
   const filterLabels = [
     ...(draft.grade ? [`الصف: ${grades.find(([id]) => id === draft.grade)?.[1] ?? "صف محدد"}`] : []),
     ...(selectedSection ? [`الفصل: ${selectedSection.grade_name} / ${selectedSection.name}${selectedSection.department ? ` / ${selectedSection.department}` : ""}`] : []),
@@ -199,8 +208,10 @@ export function ReportsPage() {
     const clean = { ...INITIAL_FILTERS, fromDate: todayIso(-29), toDate: todayIso() };
     setDraft(clean);
     setSelectedStudent(null);
+    setFilterReset((current) => current + 1);
     setClearedReports({ absence: false, lateness: false, referrals: false });
   };
+  const onReportFilterChange = () => updateFilters((current) => current);
   const clearCurrentReport = () => setClearedReports((current) => ({ ...current, [tab]: true }));
   const restoreCurrentReport = () => setClearedReports((current) => ({ ...current, [tab]: false }));
   const refreshCurrentReport = () => {
@@ -217,12 +228,16 @@ export function ReportsPage() {
         description={isCounselorReport ? "تقارير الإحالات المحوّلة إليك مع الفلاتر والطباعة والتصدير." : `تقارير الغياب والتأخر والإحالات المخصصة ${schoolType === "GIRLS" ? "لمديرة المدرسة والوكيلة" : "لمدير المدرسة والوكيل"}.`}
         tone={isCounselorReport ? "counselor" : "executive"}
         badge={isCounselorReport ? "إحالاتي فقط" : "نطاق المدرسة الحالية"}
-        actions={<Button variant="secondary" type="submit" form="active-report-print" disabled={clearedReports[tab] || schoolId <= 0} loading={isPrinting} loadingLabel="جارٍ إعداد جميع النتائج للطباعة..."><Printer aria-hidden size={17} /> طباعة التقرير النشط</Button>}
+        actions={<Button variant="secondary" type="submit" form="active-report-print" disabled={clearedReports[tab] || schoolId <= 0 || !!dateError} loading={isPrinting} loadingLabel="جارٍ إعداد جميع النتائج للطباعة..."><Printer aria-hidden size={17} /> طباعة التقرير النشط</Button>}
       />
 
       <Tabs
         value={tab}
-        onChange={(nextTab) => setTab(nextTab)}
+        onChange={(nextTab) => {
+          if (nextTab === tab) return;
+          setTab(nextTab);
+          setDraft((current) => ({ ...current, page: 1 }));
+        }}
         label="أنواع التقارير"
         className="print:hidden"
         items={isCounselorReport ? [{ value: "referrals", label: "إحالاتي" }] : [
@@ -233,8 +248,10 @@ export function ReportsPage() {
       />
 
       <ReportFilters
+        key={`common-${filterReset}`}
         schoolId={schoolId}
         draft={draft}
+        dateError={dateError}
         setDraft={updateFilters}
         selectedStudent={selectedStudent}
         setSelectedStudent={(student) => {
@@ -251,9 +268,12 @@ export function ReportsPage() {
 
       {tab === "absence" && (
         <AbsenceReport
+          key={`absence-${filterReset}`}
           schoolId={schoolId}
           filters={draft}
           onPage={(page) => setDraft((current) => ({ ...current, page }))}
+          onFilterChange={onReportFilterChange}
+          dateError={dateError}
           schoolType={schoolType}
           schoolName={schoolName}
           isCleared={clearedReports.absence}
@@ -266,9 +286,12 @@ export function ReportsPage() {
       )}
       {tab === "lateness" && (
         <LatenessReport
+          key={`lateness-${filterReset}`}
           schoolId={schoolId}
           filters={draft}
           onPage={(page) => setDraft((current) => ({ ...current, page }))}
+          onFilterChange={onReportFilterChange}
+          dateError={dateError}
           schoolType={schoolType}
           schoolName={schoolName}
           isCleared={clearedReports.lateness}
@@ -281,10 +304,13 @@ export function ReportsPage() {
       )}
       {tab === "referrals" && (
         <ReferralsReport
+          key={`referrals-${filterReset}`}
           isCounselorReport={isCounselorReport}
           schoolId={schoolId}
           filters={draft}
           onPage={(page) => setDraft((current) => ({ ...current, page }))}
+          onFilterChange={onReportFilterChange}
+          dateError={dateError}
           schoolType={schoolType}
           schoolName={schoolName}
           isCleared={clearedReports.referrals}
@@ -299,9 +325,10 @@ export function ReportsPage() {
   );
 }
 
-function ReportFilters({ schoolId, draft, setDraft, selectedStudent, setSelectedStudent, grades, sections, onReset, onRefresh, schoolType }: {
+function ReportFilters({ schoolId, draft, dateError, setDraft, selectedStudent, setSelectedStudent, grades, sections, onReset, onRefresh, schoolType }: {
   schoolId: number;
   draft: CommonReportFilters;
+  dateError?: string;
   setDraft: React.Dispatch<React.SetStateAction<CommonReportFilters>>;
   selectedStudent: StudentRow | null;
   setSelectedStudent: (student: StudentRow | null) => void;
@@ -311,51 +338,133 @@ function ReportFilters({ schoolId, draft, setDraft, selectedStudent, setSelected
   onRefresh: () => void;
   schoolType: "BOYS" | "GIRLS";
 }) {
-  const [search, setSearch] = useState("");
-  const deferredSearch = useDeferredValue(search.trim());
-  const candidates = useQuery({
-    queryKey: schoolScopedKey(schoolId, "reports", "students", deferredSearch, draft.grade, draft.section),
-    queryFn: ({ signal }) => getStudents({ search: deferredSearch, grade: draft.grade, section: draft.section, status: "ACTIVE" }, signal),
-    enabled: schoolId > 0 && deferredSearch.length >= 2 && !selectedStudent,
-  });
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm print:hidden">
       <div className="mb-4 flex items-center gap-2"><Filter aria-hidden size={18} className="text-slate-500" /><h2 className="font-black text-slate-900">فلاتر التقرير</h2></div>
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4 [&>*]:min-w-0">
-        <label className="text-xs font-bold text-slate-600">الفترة<select value={draft.preset} onChange={(event) => setDraft((current) => ({ ...current, preset: event.target.value as ReportPreset }))} className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm">{PRESETS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        {draft.preset === "CUSTOM" && <><label className="text-xs font-bold text-slate-600">من<input type="date" value={draft.fromDate} onChange={(event) => setDraft((current) => ({ ...current, fromDate: event.target.value }))} className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm" /></label><label className="text-xs font-bold text-slate-600">إلى<input type="date" value={draft.toDate} onChange={(event) => setDraft((current) => ({ ...current, toDate: event.target.value }))} className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm" /></label></>}
-        <label className="text-xs font-bold text-slate-600">الصف<select value={draft.grade ?? ""} onChange={(event) => { setSelectedStudent(null); setDraft((current) => ({ ...current, grade: event.target.value ? Number(event.target.value) : "", section: "", student: null })); }} className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"><option value="">كل الصفوف</option>{grades.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-        <label className="text-xs font-bold text-slate-600">الفصل<select value={draft.section ?? ""} onChange={(event) => { setSelectedStudent(null); setDraft((current) => ({ ...current, section: event.target.value ? Number(event.target.value) : "", student: null })); }} className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"><option value="">كل الفصول</option>{sections.map((section) => <option key={section.id} value={section.id}>{section.grade_name} / {section.name}{section.department ? ` / ${section.department}` : ""}</option>)}</select></label>
-        <div className="relative text-xs font-bold text-slate-600 lg:col-span-2">{studentLabel(schoolType, true)}<div className="relative mt-1"><Search aria-hidden size={16} className="pointer-events-none absolute end-3 top-3.5 text-slate-400" /><input aria-label={`البحث عن ${studentLabel(schoolType, true)}`} value={selectedStudent ? selectedStudent.full_name : search} onChange={(event) => { setSelectedStudent(null); setSearch(event.target.value); }} placeholder={`اكتب حرفين من اسم ${studentLabel(schoolType, true)}`} className="h-11 w-full rounded-xl border border-slate-300 px-3 pe-10 text-sm" /></div>{candidates.isSuccess && candidates.data.results.length > 0 && !selectedStudent && <ul className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">{candidates.data.results.map((student) => <li key={student.id}><button type="button" onClick={() => { setSelectedStudent(student); setSearch(""); }} className="w-full rounded-lg p-2 text-start text-sm hover:bg-slate-100"><b className="block text-slate-900">{student.full_name}</b><span className="text-xs font-normal text-slate-500">{student.grade?.name ?? "—"} / {student.section?.name ?? "—"}</span></button></li>)}</ul>}</div>
+      <div className="grid min-w-0 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-4">
+        <Select label="الفترة" value={draft.preset} onChange={(value) => setDraft((current) => ({ ...current, preset: value as ReportPreset }))} options={PRESETS} />
+        {draft.preset === "CUSTOM" && <>
+          <TextField label="من" type="date" value={draft.fromDate} onChange={(event) => setDraft((current) => ({ ...current, fromDate: event.target.value }))} />
+          <TextField label="إلى" type="date" value={draft.toDate} onChange={(event) => setDraft((current) => ({ ...current, toDate: event.target.value }))} error={dateError} />
+        </>}
+        <Select label="الصف" value={String(draft.grade ?? "")} onChange={(value) => {
+          setSelectedStudent(null);
+          setDraft((current) => ({ ...current, grade: value ? Number(value) : "", section: "", student: null }));
+        }} options={[["", "كل الصفوف"], ...grades.map(([id, name]): [string, string] => [String(id), name])]} />
+        <Select label="الفصل" value={String(draft.section ?? "")} onChange={(value) => {
+          setSelectedStudent(null);
+          setDraft((current) => ({ ...current, section: value ? Number(value) : "", student: null }));
+        }} options={[["", "كل الفصول"], ...sections.map((section): [string, string] => [
+          String(section.id), `${draft.grade ? "" : `${section.grade_name} / `}${section.name}${section.department ? ` / ${section.department}` : ""}`,
+        ])]} />
+        <ReportStudentFilter
+          key={`${draft.grade ?? ""}/${draft.section ?? ""}`}
+          schoolId={schoolId}
+          grade={draft.grade}
+          section={draft.section}
+          label={studentLabel(schoolType, true)}
+          selectedStudent={selectedStudent}
+          onSelect={setSelectedStudent}
+        />
       </div>
-      <div className="mt-4 flex flex-wrap gap-2"><Button onClick={onRefresh}><Filter aria-hidden size={16} /> تحديث النتائج</Button><Button variant="secondary" onClick={onReset}><RotateCcw aria-hidden size={16} /> إعادة ضبط</Button>{selectedStudent && <button type="button" onClick={() => setSelectedStudent(null)} className="rounded-xl bg-blue-50 px-3 text-xs font-bold text-blue-800">{selectedStudent.full_name} ×</button>}</div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button onClick={onRefresh} disabled={!!dateError}><Filter aria-hidden size={16} /> تحديث النتائج</Button>
+        <Button variant="secondary" onClick={onReset}><RotateCcw aria-hidden size={16} /> إعادة ضبط</Button>
+        {selectedStudent && <Button variant="ghost" onClick={() => setSelectedStudent(null)}>إزالة تحديد {studentLabel(schoolType, true)}</Button>}
+      </div>
     </section>
   );
 }
 
-function AbsenceReport({ schoolId, filters, onPage, schoolType, schoolName, isCleared, onClear, onRestore, isPrinting, onPrintingChange, filterLabels }: ReportProps) {
+function ReportStudentFilter({ schoolId, grade, section, label, selectedStudent, onSelect }: {
+  schoolId: number;
+  grade: CommonReportFilters["grade"];
+  section: CommonReportFilters["section"];
+  label: string;
+  selectedStudent: StudentRow | null;
+  onSelect: (student: StudentRow | null) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const deferredSearch = useDeferredValue(search.trim());
+  const isSearching = search.trim().length >= 2 && !selectedStudent;
+  const searchReady = deferredSearch === search.trim();
+  const candidates = useQuery({
+    queryKey: schoolScopedKey(schoolId, "reports", "students", deferredSearch, grade, section, page),
+    queryFn: ({ signal }) => getStudents({ search: deferredSearch, grade, section, page, status: "ACTIVE" }, signal),
+    enabled: schoolId > 0 && searchReady && isSearching,
+    placeholderData: keepPreviousData,
+  });
+  const results = searchReady && !candidates.isPlaceholderData && !candidates.isError ? candidates.data : undefined;
+  return (
+    <div className="min-w-0 min-[380px]:col-span-2">
+      <div className="relative">
+        <TextField
+          label={`البحث عن ${label}`}
+          type="search"
+          value={selectedStudent ? selectedStudent.full_name : search}
+          onChange={(event) => {
+            if (selectedStudent) onSelect(null);
+            setSearch(event.target.value);
+            setPage(1);
+          }}
+          placeholder={`اكتب حرفين من اسم ${label}`}
+          className="[&_input]:pe-10"
+        />
+        <Search aria-hidden size={16} className="pointer-events-none absolute bottom-3.5 end-3 text-slate-400" />
+      </div>
+      {isSearching && (
+        <div className="mt-2 rounded-xl border border-slate-200 bg-white p-2">
+          {!results && <p role="status" className="p-2 text-sm text-slate-600">{candidates.isError ? "تعذر البحث. غيّر عبارة البحث أو أعد المحاولة." : "جارٍ البحث..."}</p>}
+          {results?.results.length === 0 && <p role="status" className="p-2 text-sm text-slate-600">لا توجد نتائج مطابقة للبحث.</p>}
+          {!!results?.results.length && (
+            <ul className="max-h-56 overflow-y-auto" key={page}>
+              {results.results.map((student) => <li key={student.id}>
+                <button type="button" onClick={() => { onSelect(student); setSearch(""); setPage(1); }} className="w-full rounded-lg p-2 text-start text-sm wrap-anywhere hover:bg-slate-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-700">
+                  <b className="block text-slate-900">{student.full_name}</b>
+                  <span className="text-xs text-slate-600">{student.grade?.name ?? "—"} / {student.section?.name ?? "—"}{student.section?.department ? ` / ${student.section.department}` : ""}</span>
+                </button>
+              </li>)}
+            </ul>
+          )}
+          {(candidates.data?.next || page > 1) && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+              <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>الطلاب السابقون</Button>
+              <span className="text-xs text-slate-600">{results ? `${results.count} نتيجة بحث` : ""}</span>
+              <Button size="sm" variant="secondary" disabled={!results?.next} onClick={() => setPage(page + 1)}>الطلاب التاليون</Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AbsenceReport({ schoolId, filters, onPage, onFilterChange, dateError, schoolType, schoolName, isCleared, onClear, onRestore, isPrinting, onPrintingChange, filterLabels }: ReportProps) {
   const [absenceType, setAbsenceType] = useState("ALL");
   const [excuseType, setExcuseType] = useState("ALL");
   const [excelLoading, setExcelLoading] = useState(false);
   const report = useQuery({
     queryKey: schoolScopedKey(schoolId, "reports", "absence", filters, absenceType, excuseType),
     queryFn: ({ signal }) => getAbsenceReport(filters, { absenceType, excuseType }, signal),
-    enabled: schoolId > 0 && !isCleared,
+    enabled: schoolId > 0 && !isCleared && !dateError,
   });
   return (
     <ReportFrame
       title={REPORT_TITLES.absence}
       description="نتائج الغياب مجمعة حسب الطالب؛ الكامل يعني الغياب في كل الحصص المعتمدة، والجزئي يعني حضورًا مثبتًا في حصة أخرى."
       fileSlug="absence-report"
+      dateError={dateError}
       schoolName={schoolName}
       scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} المحدد بالفلتر` : undefined}
       query={report}
       rows={report.data?.results ?? []}
       columns={absenceColumns}
-      controls={<><Select label="نوع الغياب" value={absenceType} onChange={(value) => { setAbsenceType(value); onPage(1); }} options={[["ALL", "الكل"], ["FULL", "يوم كامل"], ["PARTIAL", "جزئي"]]} /><Select label="حالة العذر" value={excuseType} onChange={(value) => { setExcuseType(value); onPage(1); }} options={[["ALL", "الكل"], ["UNEXCUSED", "دون عذر"], ["EXCUSED", "بعذر فقط"], ["MIXED", "مختلط"]]} /></>}
+      controls={<><Select label="نوع الغياب" value={absenceType} onChange={(value) => { setAbsenceType(value); onFilterChange(); }} options={[["ALL", "الكل"], ["FULL", "يوم كامل"], ["PARTIAL", "جزئي"]]} /><Select label="حالة العذر" value={excuseType} onChange={(value) => { setExcuseType(value); onFilterChange(); }} options={[["ALL", "الكل"], ["UNEXCUSED", "دون عذر"], ["EXCUSED", "بعذر فقط"], ["MIXED", "مختلط"]]} /></>}
       summary={(data) => <div className="max-w-sm"><MetricCard label={studentPluralLabel(schoolType)} value={data.summary.students} /></div>}
-      table={(data) => <AbsenceTable rows={data.results} />}
+      table={(data, isPrint) => <AbsenceTable rows={data.results} showDetails={!isPrint} />}
       loadPrintReport={(signal) => getAbsenceReport(printFilters(filters, report.data!.context), { absenceType, excuseType }, signal)}
+      onExportPdf={(signal) => downloadReportPdf("absence", filters, { absence_type: absenceType, excuse_type: excuseType }, signal)}
       printScope={JSON.stringify([schoolId, filters, absenceType, excuseType])}
       isPrinting={isPrinting}
       onPrintingChange={onPrintingChange}
@@ -379,29 +488,31 @@ function AbsenceReport({ schoolId, filters, onPage, schoolType, schoolName, isCl
   );
 }
 
-function LatenessReport({ schoolId, filters, onPage, schoolType, schoolName, isCleared, onClear, onRestore, isPrinting, onPrintingChange, filterLabels }: ReportProps) {
+function LatenessReport({ schoolId, filters, onPage, onFilterChange, dateError, schoolType, schoolName, isCleared, onClear, onRestore, isPrinting, onPrintingChange, filterLabels }: ReportProps) {
   const [minOccurrences, setMinOccurrences] = useState(0);
   const [minMinutes, setMinMinutes] = useState(0);
   const [excelLoading, setExcelLoading] = useState(false);
   const report = useQuery({
     queryKey: schoolScopedKey(schoolId, "reports", "lateness", filters, minOccurrences, minMinutes),
     queryFn: ({ signal }) => getLatenessReport(filters, { minOccurrences, minMinutes }, signal),
-    enabled: schoolId > 0 && !isCleared,
+    enabled: schoolId > 0 && !isCleared && !dateError,
   });
   return (
     <ReportFrame
       title={REPORT_TITLES.lateness}
       description="نتائج التأخر الصباحي من سجلات الحضور الصباحي فقط."
       fileSlug="lateness-report"
+      dateError={dateError}
       schoolName={schoolName}
       scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} المحدد بالفلتر` : undefined}
       query={report}
       rows={report.data?.results ?? []}
       columns={latenessColumns}
-      controls={<><NumberFilter label="الحد الأدنى للمرات" value={minOccurrences} onChange={setMinOccurrences} /><NumberFilter label="الحد الأدنى للدقائق" value={minMinutes} onChange={setMinMinutes} /></>}
+      controls={<><NumberFilter label="الحد الأدنى للمرات" value={minOccurrences} onChange={(value) => { setMinOccurrences(value); onFilterChange(); }} /><NumberFilter label="الحد الأدنى للدقائق" value={minMinutes} onChange={(value) => { setMinMinutes(value); onFilterChange(); }} /></>}
       summary={(data) => <div className="max-w-sm"><MetricCard label={studentCountLabel(schoolType)} value={data.summary.students} /></div>}
-      table={(data) => <LatenessTable rows={data.results} range={data.context.range} />}
+      table={(data, isPrint) => <LatenessTable rows={data.results} range={data.context.range} showDetails={!isPrint} />}
       loadPrintReport={(signal) => getLatenessReport(printFilters(filters, report.data!.context), { minOccurrences, minMinutes }, signal)}
+      onExportPdf={(signal) => downloadReportPdf("lateness", filters, { min_occurrences: minOccurrences || undefined, min_minutes: minMinutes || undefined }, signal)}
       printScope={JSON.stringify([schoolId, filters, minOccurrences, minMinutes])}
       isPrinting={isPrinting}
       onPrintingChange={onPrintingChange}
@@ -425,7 +536,7 @@ function LatenessReport({ schoolId, filters, onPage, schoolType, schoolName, isC
   );
 }
 
-function ReferralsReport({ schoolId, filters, onPage, schoolType, schoolName, isCleared, onClear, onRestore, isCounselorReport, isPrinting, onPrintingChange, filterLabels }: ReportProps & { isCounselorReport: boolean }) {
+function ReferralsReport({ schoolId, filters, onPage, onFilterChange, dateError, schoolType, schoolName, isCleared, onClear, onRestore, isCounselorReport, isPrinting, onPrintingChange, filterLabels }: ReportProps & { isCounselorReport: boolean }) {
   const [status, setStatus] = useState("");
   const [category, setCategory] = useState("");
   const [reason, setReason] = useState("");
@@ -433,36 +544,37 @@ function ReferralsReport({ schoolId, filters, onPage, schoolType, schoolName, is
   const [counselor, setCounselor] = useState("");
   const [priority, setPriority] = useState("");
   const [excelLoading, setExcelLoading] = useState(false);
-  const options = useQuery({ queryKey: schoolScopedKey(schoolId, "referral-options"), queryFn: ({ signal }) => getReferralOptions(signal), enabled: schoolId > 0 });
+  const options = useQuery({ queryKey: schoolScopedKey(schoolId, "referral-report-options"), queryFn: ({ signal }) => getReferralReportOptions(signal), enabled: schoolId > 0 });
   const counselors = useQuery({ queryKey: schoolScopedKey(schoolId, "referral-counselors"), queryFn: ({ signal }) => getCounselors(signal), enabled: schoolId > 0 && !isCounselorReport });
   const reasons = options.data?.categories.find((item) => item.value === category)?.reasons ?? [];
   const extra = { status, category, reason_code: reason, source_type: source, counselor: isCounselorReport ? "" : counselor, priority };
   const report = useQuery({
     queryKey: schoolScopedKey(schoolId, "reports", "referrals", filters, extra),
     queryFn: ({ signal }) => getReferralsReport(filters, extra, signal),
-    enabled: schoolId > 0 && !isCleared,
+    enabled: schoolId > 0 && !isCleared && !dateError,
   });
   return (
     <ReportFrame<ReferralRow, ReferralReportSummary>
       title={isCounselorReport ? "تقرير إحالاتي" : REPORT_TITLES.referrals}
       description={isCounselorReport ? "الإحالات المحوّلة إليك فقط، حسب الفترة والفلاتر المحددة." : "الإحالات المعروضة للمدير والوكيل حسب نطاق الرؤية والصلاحيات الحالية."}
       fileSlug="referrals-report"
+      dateError={dateError}
       schoolName={schoolName}
       scopeLabel={filters.student ? `سجل ${studentLabel(schoolType, true)} المحدد بالفلتر` : undefined}
       query={report}
       rows={report.data?.results ?? []}
       columns={referralColumns}
       controls={<>
-        <Select label="الحالة" value={status} onChange={setStatus} options={[
+        <Select label="الحالة" value={status} onChange={(value) => { setStatus(value); onFilterChange(); }} options={[
           ["", "الكل"], ["OPEN", "المفتوحة"],
           ...(!isCounselorReport ? [["PENDING_VICE", "بانتظار الوكيل"], ["UNDER_VICE_REVIEW", "قيد معالجة الوكيل"]] as [string, string][] : []),
           ["REFERRED", "محوّلة للمرشد"], ["ACKNOWLEDGED", "قيد متابعة المرشد"], ["CLOSED", "مغلقة"], ["CANCELLED", "ملغاة"],
         ]} />
-        <Select label="الأولوية" value={priority} onChange={setPriority} options={[["", "الكل"], ["HIGH", "عاجلة"], ["NORMAL", "عادية"]]} />
-        <Select label="الفئة" value={category} onChange={(value) => { setCategory(value); setReason(""); }} options={[["", "الكل"], ...(options.data?.categories.map((item) => [item.value, item.label] as [string, string]) ?? [])]} />
-        <Select label="السبب" value={reason} onChange={setReason} options={[["", "الكل"], ...reasons.map((item) => [item.value, item.label] as [string, string])]} />
-        <Select label="المُحيل" value={source} onChange={setSource} options={[["", "الكل"], ["TEACHER", roleLabel("TEACHER", schoolType)], ["VICE_PRINCIPAL", roleLabel("VICE_PRINCIPAL", schoolType)], ["SCHOOL_MANAGER", roleLabel("SCHOOL_MANAGER", schoolType)]]} />
-        {!isCounselorReport && <Select label="المرشد" value={counselor} onChange={setCounselor} options={[["", "الكل"], ["UNASSIGNED", "غير معيّنة"], ...(counselors.data?.counselors.map((item) => [String(item.id), item.name] as [string, string]) ?? [])]} />}
+        <Select label="الأولوية" value={priority} onChange={(value) => { setPriority(value); onFilterChange(); }} options={[["", "الكل"], ["HIGH", "عاجلة"], ["NORMAL", "عادية"]]} />
+        <Select label="الفئة" value={category} onChange={(value) => { setCategory(value); setReason(""); onFilterChange(); }} options={[["", "الكل"], ...(options.data?.categories.map((item) => [item.value, item.label] as [string, string]) ?? [])]} />
+        <Select label="السبب" value={reason} onChange={(value) => { setReason(value); onFilterChange(); }} disabled={!reasons.length} options={[["", "الكل"], ...reasons.map((item) => [item.value, item.label] as [string, string])]} />
+        <Select label="المُحيل" value={source} onChange={(value) => { setSource(value); onFilterChange(); }} options={[["", "الكل"], ["TEACHER", roleLabel("TEACHER", schoolType)], ["VICE_PRINCIPAL", roleLabel("VICE_PRINCIPAL", schoolType)], ["SCHOOL_MANAGER", roleLabel("SCHOOL_MANAGER", schoolType)]]} />
+        {!isCounselorReport && <Select label="المرشد" value={counselor} onChange={(value) => { setCounselor(value); onFilterChange(); }} options={[["", "الكل"], ["UNASSIGNED", "غير معيّنة"], ...(counselors.data?.counselors.map((item) => [String(item.id), item.name] as [string, string]) ?? [])]} />}
       </>}
       summary={(data) => <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <MetricCard label="إجمالي الإحالات" value={data.summary.total} />
@@ -477,6 +589,7 @@ function ReferralsReport({ schoolId, filters, onPage, schoolType, schoolName, is
       </div>}
       table={(data) => <ReferralsTable rows={data.results} />}
       loadPrintReport={(signal) => getReferralsReport(printFilters(filters, report.data!.context), extra, signal)}
+      onExportPdf={(signal) => downloadReportPdf("referrals", filters, extra, signal)}
       printScope={JSON.stringify([schoolId, filters, extra])}
       isPrinting={isPrinting}
       onPrintingChange={onPrintingChange}
@@ -512,6 +625,8 @@ interface ReportProps {
   schoolId: number;
   filters: CommonReportFilters;
   onPage: (page: number) => void;
+  onFilterChange: () => void;
+  dateError?: string;
   schoolType: "BOYS" | "GIRLS";
   schoolName: string;
   isCleared: boolean;
@@ -531,6 +646,7 @@ function ReportFrame<TRow, TSummary = unknown>({
   title,
   description,
   fileSlug,
+  dateError,
   schoolName,
   scopeLabel,
   controls,
@@ -542,6 +658,7 @@ function ReportFrame<TRow, TSummary = unknown>({
   footer,
   excelLoading,
   onExportExcel,
+  onExportPdf,
   isCleared,
   onClear,
   onRestore,
@@ -554,6 +671,7 @@ function ReportFrame<TRow, TSummary = unknown>({
   title: string;
   description: string;
   fileSlug: string;
+  dateError?: string;
   schoolName: string;
   scopeLabel?: string;
   controls: React.ReactNode;
@@ -566,10 +684,11 @@ function ReportFrame<TRow, TSummary = unknown>({
   rows: TRow[];
   columns: CsvColumn<TRow>[];
   summary: (data: ReportResponse<TSummary, TRow>) => React.ReactNode;
-  table: (data: ReportResponse<TSummary, TRow>) => React.ReactNode;
+  table: (data: ReportResponse<TSummary, TRow>, isPrint?: boolean) => React.ReactNode;
   footer?: React.ReactNode;
   excelLoading: boolean;
   onExportExcel: () => Promise<void>;
+  onExportPdf: (signal: AbortSignal) => Promise<void>;
   isCleared: boolean;
   onClear: () => void;
   onRestore: () => void;
@@ -580,12 +699,36 @@ function ReportFrame<TRow, TSummary = unknown>({
   filterLabels: string[];
 }) {
   const [printData, setPrintData] = useState<ReportResponse<TSummary, TRow> | null>(null);
-  const [printError, setPrintError] = useState<string | null>(null);
+  const [printError, setPrintError] = useState<{ scope: string; message: string } | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<{ scope: string; message: string } | null>(null);
   const printController = useRef<AbortController | null>(null);
-  useEffect(() => () => printController.current?.abort(), [printScope, isCleared]);
+  const pdfController = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    printController.current?.abort();
+    pdfController.current?.abort();
+  }, [printScope, isCleared]);
+
+  const downloadPdf = async () => {
+    if (!query.data || query.isError || isCleared || dateError || pdfController.current) return;
+    const controller = new AbortController();
+    pdfController.current = controller;
+    setPdfError(null);
+    setPdfLoading(true);
+    try {
+      await onExportPdf(controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setPdfError({ scope: printScope, message: error instanceof Error ? error.message : "تعذر تنزيل التقرير بصيغة PDF." });
+      }
+    } finally {
+      pdfController.current = null;
+      setPdfLoading(false);
+    }
+  };
 
   const printReport = async () => {
-    if (!query.data || query.isError || isCleared || isPrinting || printController.current) return;
+    if (!query.data || query.isError || isCleared || dateError || isPrinting || printController.current) return;
     const controller = new AbortController();
     printController.current = controller;
     setPrintError(null);
@@ -601,7 +744,7 @@ function ReportFrame<TRow, TSummary = unknown>({
       window.print();
     } catch (error) {
       if (!controller.signal.aborted) {
-        setPrintError(`تعذر إعداد جميع النتائج للطباعة. ${error instanceof Error ? error.message : "أعد المحاولة."}`);
+        setPrintError({ scope: printScope, message: `تعذر إعداد جميع النتائج للطباعة. ${error instanceof Error ? error.message : "أعد المحاولة."}` });
       }
     } finally {
       setPrintData(null);
@@ -615,7 +758,10 @@ function ReportFrame<TRow, TSummary = unknown>({
   const canUseResults = rows.length > 0 && !isCleared;
   return (
     <div className="space-y-4">
-      <section className="flex flex-wrap gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm print:hidden">{controls}</section>
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm print:hidden">
+        <h2 className="mb-4 font-black text-slate-900">فلاتر {title}</h2>
+        <div className="grid min-w-0 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-4">{controls}</div>
+      </section>
 
       {isCleared ? (
         <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-5 text-center shadow-sm print:hidden">
@@ -626,15 +772,15 @@ function ReportFrame<TRow, TSummary = unknown>({
           <Button className="mt-4" variant="secondary" onClick={onRestore}><Eye aria-hidden size={16} /> إظهار النتائج مرة أخرى</Button>
         </section>
       ) : (
-        <section className="report-print-root rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" data-testid="report-results">
+        <section className={`report-print-root ${fileSlug} rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5`} data-testid="report-results">
           <header className="report-print-heading flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 lg:flex-row lg:items-start">
             <div className="min-w-0">
               <p className="text-xs font-bold text-slate-500">تقرير مدرسي رسمي</p>
               <h2 className="mt-1 text-xl font-black text-slate-950">{title}</h2>
               <p className="mt-1 text-sm leading-6 text-slate-500">{description}</p>
-              {filterLabels.length > 0 && <p className="mt-2 text-xs leading-6 text-slate-600" data-testid="report-filter-summary">{filterLabels.join(" · ")}</p>}
+              {filterLabels.length > 0 && <p className="mt-2 text-xs leading-6 text-slate-600 wrap-anywhere" data-testid="report-filter-summary">{filterLabels.join(" · ")}</p>}
             </div>
-            <dl className="grid gap-1 text-xs text-slate-600 sm:grid-cols-2 lg:min-w-[24rem]">
+            <dl className="grid min-w-0 gap-1 text-xs text-slate-600 wrap-anywhere sm:grid-cols-2 lg:w-96 lg:shrink-0">
               <div><dt className="font-bold text-slate-500">المدرسة</dt><dd className="font-semibold text-slate-900">{schoolName}</dd></div>
               <div><dt className="font-bold text-slate-500">الفترة</dt><dd className="font-semibold text-slate-900">{formatRange(displayedData?.context)}</dd></div>
               <div><dt className="font-bold text-slate-500">النطاق</dt><dd className="font-semibold text-slate-900">{scopeLabel ?? formatScope(displayedData?.context)}</dd></div>
@@ -644,7 +790,7 @@ function ReportFrame<TRow, TSummary = unknown>({
 
           <div className="report-screen-only mt-4 flex flex-col justify-between gap-3 rounded-xl bg-slate-50 p-3 sm:flex-row sm:items-center">
             <p className="text-sm font-bold text-slate-700">
-              {count > 0 ? `عدد النتائج المطابقة: ${count}` : "لا توجد نتائج مطابقة للفلاتر الحالية"}
+              {query.data && (count > 0 ? `عدد النتائج المطابقة: ${count}` : "لا توجد نتائج مطابقة للفلاتر الحالية")}
             </p>
             <form id="active-report-print" onSubmit={(event) => { event.preventDefault(); void printReport(); }} className="flex flex-wrap gap-2">
               <Button
@@ -657,6 +803,9 @@ function ReportFrame<TRow, TSummary = unknown>({
               >
                 <FileSpreadsheet aria-hidden size={15} /> تصدير Excel
               </Button>
+              <Button variant="secondary" size="sm" type="button" disabled={!query.data || query.isError || !!dateError} loading={pdfLoading} loadingLabel="جارٍ إعداد ملف PDF..." onClick={downloadPdf}>
+                <Download aria-hidden size={15} /> تنزيل PDF
+              </Button>
               <Button
                 variant="secondary"
                 size="sm"
@@ -665,18 +814,19 @@ function ReportFrame<TRow, TSummary = unknown>({
               >
                 <Download aria-hidden size={15} /> تصدير المعروض CSV
               </Button>
-              <Button variant="secondary" size="sm" type="submit" disabled={!query.data || query.isError} loading={isPrinting} loadingLabel="جارٍ إعداد جميع النتائج للطباعة..."><Printer aria-hidden size={15} /> طباعة واضحة</Button>
+              <Button variant="secondary" size="sm" type="submit" disabled={!query.data || query.isError || !!dateError} loading={isPrinting} loadingLabel="جارٍ إعداد جميع النتائج للطباعة..."><Printer aria-hidden size={15} /> طباعة واضحة</Button>
               <Button variant="danger" size="sm" disabled={!query.data} onClick={onClear}><Trash2 aria-hidden size={15} /> مسح النتائج المعروضة</Button>
             </form>
           </div>
 
-          {query.isPending && <Spinner label="جارٍ إعداد التقرير..." />}
+          {query.isPending && !dateError && <Spinner label="جارٍ إعداد التقرير..." />}
           {query.isError && <ErrorState error={query.error} />}
-          {printError && <p role="alert" className="report-screen-only mt-4 text-sm font-bold text-red-700">{printError}</p>}
+          {pdfError?.scope === printScope && <p role="alert" className="report-screen-only mt-4 text-sm font-bold text-red-700">{pdfError.message}</p>}
+          {printError?.scope === printScope && <p role="alert" className="report-screen-only mt-4 text-sm font-bold text-red-700">{printError.message}</p>}
           {displayedData && <div className={`mt-4 ${printData ? "" : "report-screen-only"}`}>{summary(displayedData)}</div>}
           {query.data && <div className="report-screen-only mt-4">{table(query.data)}</div>}
           {!printData && <p className="hidden print:block mt-4">للطباعة بجميع النتائج المطابقة للفلاتر، استخدم «طباعة واضحة» أو «طباعة التقرير النشط» أو Ctrl+P داخل صفحة التقرير، وانتظر اكتمال إعداد النتائج.</p>}
-          {printData && <div className="hidden print:block" data-testid="report-print-table"><p className="my-3 text-sm font-bold">عدد النتائج المطبوعة: {printData.count}</p>{table(printData)}</div>}
+          {printData && <div className="hidden print:block" data-testid="report-print-table"><p className="my-3 text-sm font-bold">عدد النتائج المطبوعة: {printData.count}</p>{table(printData, true)}</div>}
           {footer && <div className="report-screen-only mt-4">{footer}</div>}
         </section>
       )}
@@ -684,22 +834,47 @@ function ReportFrame<TRow, TSummary = unknown>({
   );
 }
 
-function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (value: string) => void; options: [string, string][] }) { return <SelectField label={label} value={value} onChange={(event) => onChange(event.target.value)} className="min-w-40">{options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}</SelectField>; }
-function NumberFilter({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) { return <TextField label={label} type="number" min={0} value={value} onChange={(event) => onChange(Math.max(Number(event.target.value), 0))} className="min-w-40" />; }
+function Select({ label, value, onChange, options, disabled }: { label: string; value: string; onChange: (value: string) => void; options: [string, string][]; disabled?: boolean }) {
+  const selectedLabel = value ? options.find(([option]) => option === value)?.[1] : undefined;
+  return <SelectField label={label} value={value} title={selectedLabel} onChange={(event) => onChange(event.target.value)} disabled={disabled} className="[&_select]:min-h-11">
+    {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
+  </SelectField>;
+}
+function NumberFilter({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
+  return <TextField label={label} type="number" min={0} value={value} onChange={(event) => onChange(Math.max(Math.trunc(event.target.valueAsNumber || 0), 0))} />;
+}
 function TableShell({ children, empty }: { children: React.ReactNode; empty: boolean }) { return <DataTableShell>{empty ? <EmptyState title="لا توجد نتائج" description="غيّر الفلاتر أو الفترة ثم أعد المحاولة." compact /> : <table className="w-full min-w-[760px] text-sm">{children}</table>}</DataTableShell>; }
-function AbsenceTable({ rows }: { rows: AbsenceRow[] }) { return <TableShell empty={rows.length === 0}><thead><tr className="border-b bg-slate-50 text-slate-500"><Th>الطالب</Th><Th>جوال ولي الأمر</Th><Th>الصف/الفصل</Th><Th>كامل</Th><Th>جزئي</Th><Th>حصص غياب</Th><Th>بعذر</Th><Th>دون عذر</Th><Th /></tr></thead><tbody>{rows.map((row) => <tr key={`${row.student_id}-${row.section_name}`} className="border-b last:border-0"><Td strong>{row.full_name}</Td><Td><span dir="ltr">{row.guardian_mobile || "—"}</span></Td><Td>{row.grade_name} / {row.section_name}</Td><Td>{row.full_absence_days}</Td><Td>{row.partial_absence_days}</Td><Td>{row.absent_periods}</Td><Td>{row.excused_absent_periods}</Td><Td>{row.unexcused_absent_periods}</Td><Td><Link to={`/students/${row.student_id}/attendance`} className="font-bold text-blue-700">التفاصيل</Link></Td></tr>)}</tbody></TableShell>; }
-function LatenessTable({ rows, range }: {
+function AbsenceTable({ rows, showDetails }: { rows: AbsenceRow[]; showDetails: boolean }) {
+  return <TableShell empty={rows.length === 0}>
+    <thead><tr className="border-b bg-slate-50 text-slate-500">
+      <Th>الطالب</Th><Th>جوال ولي الأمر</Th><Th>الصف/الفصل</Th><Th>كامل</Th><Th>جزئي</Th><Th>حصص غياب</Th><Th>بعذر</Th><Th>دون عذر</Th>{showDetails && <Th />}
+    </tr></thead>
+    <tbody>{rows.map((row) => <tr key={`${row.student_id}-${row.section_id ?? `${row.grade_name}/${row.section_name}`}`} className="border-b last:border-0">
+      <Td strong>{row.full_name}</Td>
+      <Td><span dir="ltr">{row.guardian_mobile || "—"}</span></Td>
+      <Td>{row.grade_name} / {row.section_name}{row.section_department ? ` / ${row.section_department}` : ""}</Td>
+      <Td>{row.full_absence_days}</Td>
+      <Td>{row.partial_absence_days}</Td>
+      <Td>{row.absent_periods}</Td>
+      <Td>{row.excused_absent_periods}</Td>
+      <Td>{row.unexcused_absent_periods}</Td>
+      {showDetails && <Td><Link to={`/students/${row.student_id}/attendance`} className="font-bold text-blue-700">التفاصيل</Link></Td>}
+    </tr>)}</tbody>
+  </TableShell>;
+}
+function LatenessTable({ rows, range, showDetails }: {
   rows: LatenessRow[];
   range: ReportResponse<unknown, unknown>["context"]["range"];
+  showDetails: boolean;
 }) {
   return <TableShell empty={rows.length === 0}>
-    <thead><tr className="border-b bg-slate-50 text-slate-500"><Th>الطالب</Th><Th>الصف/الفصل</Th><Th>مرات التأخر الصباحي</Th><Th>الدقائق المحتسبة</Th><Th /></tr></thead>
+    <thead><tr className="border-b bg-slate-50 text-slate-500"><Th>الطالب</Th><Th>الصف/الفصل</Th><Th>مرات التأخر الصباحي</Th><Th>الدقائق المحتسبة</Th>{showDetails && <Th />}</tr></thead>
     <tbody>{rows.map((row) => <tr key={row.student_id} className="border-b last:border-0">
       <Td strong>{row.full_name}</Td>
       <Td>{row.grade_name ?? "—"} / {row.section_name ?? "—"}</Td>
       <Td>{row.morning_occurrences}</Td>
       <Td>{row.morning_minutes}</Td>
-      <Td><Link to={`/students/${row.student_id}/attendance?from_date=${range.from_date}&to_date=${range.to_date}&tab=morning`} className="font-bold text-blue-700">التفاصيل</Link></Td>
+      {showDetails && <Td><Link to={`/students/${row.student_id}/attendance?from_date=${range.from_date}&to_date=${range.to_date}&tab=morning`} className="font-bold text-blue-700">التفاصيل</Link></Td>}
     </tr>)}</tbody>
   </TableShell>;
 }

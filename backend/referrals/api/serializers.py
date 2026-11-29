@@ -94,6 +94,10 @@ def serialize_student_brief(student) -> dict:
 
 def serialize_referral_row(referral: StudentReferral) -> dict:
     counseling_case = next(iter(referral.cases.all()), None)
+    return _serialize_referral_row(referral, counseling_case)
+
+
+def _serialize_referral_row(referral, counseling_case) -> dict:
     return {
         "id": referral.id,
         "student": serialize_student_brief(referral.student),
@@ -153,6 +157,8 @@ def serialize_referral_detail(
 
     ‏can_cancel يُحسب خادميًا لتخفي الواجهة زرًا سيرفضه الخادم أصلًا.
     """
+    from counseling.selectors import can_view_case
+
     role_set = set(roles or [])
     is_manager = "SCHOOL_MANAGER" in role_set
     is_responsible_vice = (
@@ -170,8 +176,14 @@ def serialize_referral_detail(
         referral.source_type != ReferralSourceType.TEACHER
         or referral.assigned_vice_membership_id is not None
     )
+    counseling_case = next(iter(referral.cases.all()), None)
     return {
-        **serialize_referral_row(referral),
+        **_serialize_referral_row(referral, counseling_case),
+        "can_open_counseling_case": (
+            counseling_case is not None
+            and membership is not None
+            and can_view_case(case=counseling_case, membership=membership, roles=role_set)
+        ),
         "can_cancel": (
             referral.status in OPEN_STATUSES
             and (

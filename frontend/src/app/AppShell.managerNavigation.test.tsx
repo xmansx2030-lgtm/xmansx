@@ -69,4 +69,18 @@ describe("وضوح غلاف مدير المدرسة", () => {
     expect(within(additionalNavigation).queryByRole("link", { name: "الإنذارات" })).not.toBeInTheDocument();
     expect(within(additionalNavigation).queryByRole("link", { name: "الإحالات" })).not.toBeInTheDocument();
   });
+
+  it("يتيح للوكيل البحث عن المهام الفعلية ويوضح الصلاحيات التي تقتصر على العرض", async () => {
+    mockApi({ "/auth/me/": { body: VICE_PRINCIPAL } });
+    renderApp("/deputy/tasks");
+    const tasks = await screen.findByTestId("deputy-tasks-page", {}, { timeout: 20_000 });
+    expect(within(tasks).getByRole("link", { name: /الموظفون/ })).toHaveTextContent("عرض فقط");
+    expect(within(tasks).getByRole("link", { name: /الاستئذانات/ })).toHaveAttribute("href", "/student-leaves");
+    expect(within(tasks).queryByRole("link", { name: /أجهزة الحضور/ })).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.type(within(tasks).getByRole("searchbox"), "الاذن");
+    expect(within(tasks).queryByRole("link", { name: /متابعة التحضير/ })).not.toBeInTheDocument();
+    await user.click(within(tasks).getByRole("button", { name: "مسح البحث" }));
+    expect(within(tasks).getByRole("link", { name: /متابعة التحضير/ })).toBeInTheDocument();
+  });
 });

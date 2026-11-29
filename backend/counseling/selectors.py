@@ -6,7 +6,7 @@
 - المعلم: **لا حالات إطلاقًا**، طلباته فقط (البنود 70-71).
 """
 
-from django.db.models import Case, Count, F, IntegerField, Q, Value, When
+from django.db.models import Case, Count, Exists, F, IntegerField, OuterRef, Q, Value, When
 from django.utils import timezone as dj_timezone
 
 from counseling.models import (
@@ -16,11 +16,13 @@ from counseling.models import (
     CounselorCase,
     FollowUpActivity,
     FollowUpRequestStatus,
+    PlanStatus,
     SessionStatus,
     TeacherFollowUpRequest,
 )
 from memberships.models import SchoolRole
 from referrals.models import ReferralStatus, StudentReferral
+from referrals.selectors import visible_referrals
 
 VIEW_ROLES = (SchoolRole.SCHOOL_MANAGER, SchoolRole.VICE_PRINCIPAL, SchoolRole.COUNSELOR)
 MANAGE_VIEW_ROLES = (SchoolRole.SCHOOL_MANAGER, SchoolRole.VICE_PRINCIPAL)
@@ -73,6 +75,16 @@ def filter_cases(queryset, params):
     elif status in CaseStatus.values:
         queryset = queryset.filter(status=status)
 
+    attention = params.get("attention")
+    if attention == "due":
+        queryset = queryset.filter(
+            Exists(due_case_activities().filter(plan__case_id=OuterRef("pk")))
+        )
+    elif attention == "teacher":
+        queryset = queryset.filter(
+            Exists(pending_teacher_requests().filter(case_id=OuterRef("pk")))
+        )
+
     priority = params.get("priority")
     if priority:
         queryset = queryset.filter(priority=priority)
@@ -105,10 +117,25 @@ def sort_cases(queryset, key: str):
     return queryset.order_by(*SORTS.get(key, SORTS["recent"]))
 
 
+def due_case_activities():
+    return FollowUpActivity.objects.filter(
+        plan__status=PlanStatus.ACTIVE,
+        plan__case__status__in=LIVE_CASE_STATUSES,
+        status=ActivityStatus.PENDING,
+        due_date__lte=dj_timezone.localdate(),
+    )
+
+
+def pending_teacher_requests():
+    return TeacherFollowUpRequest.objects.filter(
+        case__status__in=LIVE_CASE_STATUSES, status=FollowUpRequestStatus.PENDING
+    )
+
+
 def counselor_dashboard_kpis(*, school, membership, roles) -> dict:
     """مؤشرات اللوحة (البند 57) — استعلامان مجمّعان لا صف لكل حالة."""
     cases = visible_cases(school=school, membership=membership, roles=roles)
-    month_start = dj_timezone.now().replace(
+    month_start = dj_timezone.localtime().replace(
         day=1, hour=0, minute=0, second=0, microsecond=0
     )
     aggregates = cases.aggregate(
@@ -125,17 +152,15 @@ def counselor_dashboard_kpis(*, school, membership, roles) -> dict:
     referrals = StudentReferral.objects.filter(
         school=school, status=ReferralStatus.REFERRED
     )
-    if not (role_set & set(MANAGE_VIEW_ROLES)):
+    if SchoolRole.VICE_PRINCIPAL in role_set and SchoolRole.SCHOOL_MANAGER not in role_set:
+        referrals = visible_referrals(school=school, membership=membership, roles=roles).filter(
+            status=ReferralStatus.REFERRED,
+        )
+    elif not (role_set & set(MANAGE_VIEW_ROLES)):
         # لا مطالبة عامة: المرشد يرى ما حوّله الوكيل إليه تحديدًا فقط.
         referrals = referrals.filter(assigned_counselor_membership=membership)
-    waiting_teacher = TeacherFollowUpRequest.objects.filter(
-        case__in=cases, status=FollowUpRequestStatus.PENDING
-    ).count()
-    due_activities = FollowUpActivity.objects.filter(
-        plan__case__in=cases,
-        status=ActivityStatus.PENDING,
-        due_date__lte=dj_timezone.localdate(),
-    ).count()
+    waiting_teacher = pending_teacher_requests().filter(case__in=cases).count()
+    due_activities = due_case_activities().filter(plan__case__in=cases).count()
 
     from parents.counseling_integration import family_action_kpis
 

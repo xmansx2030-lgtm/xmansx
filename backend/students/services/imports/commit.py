@@ -20,6 +20,7 @@ from academics.services.import_calendar import can_prepare_ministry_year
 from audit.models import AuditAction
 from audit.services import record_event
 from common.errors import ApiError
+from common.excel_security import EMPTY_FILE_MESSAGE
 from parents.contact_security import contact_write_context
 from schools.models import School
 from students.models import (
@@ -113,6 +114,8 @@ def _commit_locked(
         )
 
     staged = list(job.rows.all())
+    if not staged:
+        raise ApiError("IMPORT_EMPTY_FILE", EMPTY_FILE_MESSAGE, 409)
     stored_statuses = {row.row_number: row.status for row in staged}
     stored_data = {row.row_number: row.data for row in staged}
 

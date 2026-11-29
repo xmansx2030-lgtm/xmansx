@@ -26,9 +26,15 @@ from parents.request_models import (
     ParentNotification,
     ParentRequestStatus,
 )
+from parents.selectors import first_partial_absence_day
 from subscriptions.entitlements import require_storage_capacity
 
 OPEN_STATUSES = (ParentRequestStatus.PENDING, ParentRequestStatus.NEEDS_INFO)
+EXCUSE_NOTICE_PREFIX = "request:ParentExcuseRequest:"
+FAMILY_REQUEST_NOTICE_PREFIXES = {
+    "EXCUSE": EXCUSE_NOTICE_PREFIX,
+    "CORRECTION": "request:AttendanceCorrectionRequest:",
+}
 
 
 def _missing():
@@ -53,7 +59,7 @@ def _parent_write(service):
 
         if not user.is_active:
             raise _missing()
-        with parent_scope(user, relation.id, write=True, lock=True) as current:
+        with parent_scope(user, relation.id, write=True, lock=True, submit=True) as current:
             return service(relation=current, user=user, **kwargs)
 
     return scoped
@@ -72,6 +78,8 @@ def _audit(action, obj, actor, request=None, **metadata):
 
 
 def notify(relation, *, kind, key, title, body="", requires_action=False):
+    if not relation.can_view or not relation.receive_notifications:
+        return None
     return ParentNotification.objects.get_or_create(
         school=relation.school,
         relation=relation,
@@ -86,8 +94,38 @@ def notify(relation, *, kind, key, title, body="", requires_action=False):
     )[0]
 
 
+def family_notice_request_id(notice):
+    prefix = FAMILY_REQUEST_NOTICE_PREFIXES.get(notice.kind)
+    if prefix is None or not notice.dedup_key.startswith(prefix):
+        return None
+    identifier, separator, _ = notice.dedup_key.removeprefix(prefix).partition(":")
+    return int(identifier) if separator and identifier.isascii() and identifier.isdigit() else None
+
+
+def _complete_excuse_notices(obj):
+    now = timezone.now()
+    ParentNotification.objects.filter(
+        school_id=obj.school_id, relation_id=obj.relation_id, user_id=obj.requester_id,
+        kind="EXCUSE", dedup_key__startswith=f"{EXCUSE_NOTICE_PREFIX}{obj.id}:",
+        requires_action=True, action_completed_at__isnull=True,
+    ).update(action_completed_at=now, updated_at=now)
+
+
+def _reject_partial_absence(relation, targets):
+    partial_day = first_partial_absence_day(
+        relation, {target["attendance_date"] for target in targets},
+    )
+    if partial_day is not None:
+        raise ApiError(
+            "PARENT_EXCUSE_PARTIAL_ABSENCE",
+            "يمكن لولي الأمر تقديم عذر للغياب الكامل فقط.",
+            details={"attendance_date": partial_day.isoformat()},
+        )
+
+
 def _targets(relation, targets):
     targets = _validate_targets(relation.school, relation.student, targets, allow_future=False)
+    _reject_partial_absence(relation, targets)
     for target in targets:
         absent = AttendanceMark.objects.filter(
             school=relation.school,
@@ -114,8 +152,17 @@ def _targets(relation, targets):
     return serialized, fingerprint
 
 
+def _stored_excuse_targets(obj):
+    return [
+        {**target, "attendance_date": date.fromisoformat(target["attendance_date"])}
+        for target in obj.targets
+    ]
+
+
 @_parent_write
-def submit_excuse(*, relation, user, reason_type, notes, targets, request=None):
+def submit_excuse(
+    *, relation, user, reason_type, notes, targets, attachment_token=None, request=None,
+):
     ensure_active(relation, user)
     serialized, fingerprint = _targets(relation, targets)
     try:
@@ -129,6 +176,7 @@ def submit_excuse(*, relation, user, reason_type, notes, targets, request=None):
                 notes=notes,
                 targets=serialized,
                 target_fingerprint=fingerprint,
+                pending_attachment_token=attachment_token,
             )
             _audit("PARENT_EXCUSE_SUBMITTED", obj, user, request, targets=len(targets))
             return obj
@@ -147,10 +195,12 @@ def resubmit_excuse(*, obj, relation, user, notes=None, targets=None, request=No
         )
         if obj.status != ParentRequestStatus.NEEDS_INFO:
             raise ApiError("PARENT_REQUEST_STATE", "الطلب لا يحتاج إلى استكمال.", status_code=409)
+        _require_attachment_complete(obj)
         if notes is not None:
             obj.notes = notes
-        if targets is not None:
-            obj.targets, obj.target_fingerprint = _targets(relation, targets)
+        obj.targets, obj.target_fingerprint = _targets(
+            relation, targets if targets is not None else _stored_excuse_targets(obj),
+        )
         obj.status = ParentRequestStatus.PENDING
         try:
             with transaction.atomic():
@@ -160,11 +210,40 @@ def resubmit_excuse(*, obj, relation, user, notes=None, targets=None, request=No
                 "PARENT_REQUEST_DUPLICATE", "يوجد طلب مفتوح للنطاق نفسه.", status_code=409
             ) from exc
         _audit("PARENT_EXCUSE_RESUBMITTED", obj, user, request)
+        _complete_excuse_notices(obj)
+    return obj
+
+
+def _require_attachment_complete(obj):
+    if obj.pending_attachment_token is not None:
+        raise ApiError(
+            "PARENT_EXCUSE_ATTACHMENT_PENDING", "أكمل رفع المرفق قبل متابعة الطلب.",
+            status_code=409,
+        )
+
+
+@_parent_write
+def prepare_attachment(*, obj, relation, user, token):
+    obj = ParentExcuseRequest.objects.select_for_update().get(
+        id=obj.id, relation=relation, requester=user,
+    )
+    if obj.pending_attachment_token == token or obj.attachments.filter(upload_token=token).exists():
+        return obj
+    if obj.status not in OPEN_STATUSES:
+        raise ApiError(
+            "PARENT_REQUEST_STATE", "لا يمكن إضافة مرفقات بعد قرار الطلب.", status_code=409,
+        )
+    _require_attachment_complete(obj)
+    _reject_partial_absence(relation, _stored_excuse_targets(obj))
+    if obj.attachments.count() >= 5:
+        raise ApiError("EXCUSE_ATTACHMENT_INVALID", "الحد الأعلى خمسة مرفقات لكل طلب.")
+    obj.pending_attachment_token = token
+    obj.save(update_fields=["pending_attachment_token", "updated_at"])
     return obj
 
 
 @_parent_write
-def upload_attachment(*, obj, relation, user, uploaded_file, request=None):
+def upload_attachment(*, obj, relation, user, uploaded_file, token, request=None):
     ensure_active(relation, user)
     mime_type = validate_excuse_attachment(uploaded_file)
     digest = hashlib.sha256()
@@ -183,9 +262,23 @@ def upload_attachment(*, obj, relation, user, uploaded_file, request=None):
             obj = ParentExcuseRequest.objects.select_for_update().get(
                 id=obj.id, relation=relation, requester=user
             )
+            previous = obj.attachments.filter(upload_token=token).first()
+            if previous is not None:
+                if previous.checksum == digest.hexdigest():
+                    return previous
+                raise ApiError(
+                    "PARENT_EXCUSE_UPLOAD_TOKEN_USED", "سبق استخدام رمز الرفع لمرفق آخر.",
+                    status_code=409,
+                )
             if obj.status not in OPEN_STATUSES:
                 raise ApiError(
                     "PARENT_REQUEST_STATE", "لا يمكن إضافة مرفقات بعد قرار الطلب.", status_code=409
+                )
+            _reject_partial_absence(relation, _stored_excuse_targets(obj))
+            if obj.pending_attachment_token != token:
+                raise ApiError(
+                    "PARENT_EXCUSE_UPLOAD_NOT_PREPARED", "ابدأ رفع المرفق من صفحة الطلب.",
+                    status_code=409,
                 )
             if obj.attachments.count() >= 5:
                 raise ApiError("EXCUSE_ATTACHMENT_INVALID", "الحد الأعلى خمسة مرفقات لكل طلب.")
@@ -198,9 +291,12 @@ def upload_attachment(*, obj, relation, user, uploaded_file, request=None):
                 mime_type=mime_type,
                 size_bytes=uploaded_file.size,
                 checksum=digest.hexdigest(),
+                upload_token=token,
                 uploaded_by=user,
             )
             attachment.save()
+            obj.pending_attachment_token = None
+            obj.save(update_fields=["pending_attachment_token", "updated_at"])
             _audit(
                 "PARENT_ATTACHMENT_UPLOADED",
                 attachment,
@@ -225,7 +321,12 @@ def cancel_request(*, obj, relation, user, request=None):
         if obj.status not in OPEN_STATUSES:
             raise ApiError("PARENT_REQUEST_STATE", "لا يمكن إلغاء طلب صدر قراره.", status_code=409)
         obj.status = ParentRequestStatus.CANCELLED
-        obj.save(update_fields=["status", "updated_at"])
+        fields = ["status", "updated_at"]
+        if isinstance(obj, ParentExcuseRequest):
+            obj.pending_attachment_token = None
+            fields.append("pending_attachment_token")
+            _complete_excuse_notices(obj)
+        obj.save(update_fields=fields)
         _audit("PARENT_REQUEST_CANCELLED", obj, user, request)
     return obj
 
@@ -261,7 +362,8 @@ def submit_correction(*, relation, user, session_id, reason, request=None):
 
 
 def decide_request(
-    *, obj, school, membership, decision, note, expected_updated_at=None, request=None
+    *, obj, school, membership, decision, note, expected_updated_at=None,
+    expected_request_updated_at=None, request=None,
 ):
     if not set(membership.role_codes()) & {SchoolRole.SCHOOL_MANAGER, SchoolRole.VICE_PRINCIPAL}:
         raise ApiError("PERMISSION_DENIED", "ليست لديك صلاحية مراجعة الطلب.", status_code=403)
@@ -294,6 +396,19 @@ def decide_request(
             raise ApiError(
                 "PARENT_REQUEST_ALREADY_DECIDED", "سبق إصدار قرار الطلب.", status_code=409
             )
+        if obj.requester_id == membership.user_id:
+            code = (
+                "PARENT_EXCUSE_SELF_REVIEW" if isinstance(obj, ParentExcuseRequest)
+                else "PARENT_CORRECTION_SELF_REVIEW"
+            )
+            raise ApiError(code, "أحِل هذا الطلب إلى مراجع آخر من المدرسة.", status_code=403)
+        if isinstance(obj, ParentExcuseRequest):
+            _require_attachment_complete(obj)
+            if expected_request_updated_at != obj.updated_at:
+                raise ApiError(
+                    "PARENT_EXCUSE_REQUEST_CHANGED", "حدّث الطلب وراجع بياناته قبل حفظ القرار.",
+                    status_code=409,
+                )
         if decision == "APPROVED":
             if relation.status != "ACTIVE":
                 raise ApiError(
@@ -302,10 +417,7 @@ def decide_request(
                     status_code=409,
                 )
             if isinstance(obj, ParentExcuseRequest):
-                targets = [
-                    {**t, "attendance_date": date.fromisoformat(t["attendance_date"])}
-                    for t in obj.targets
-                ]
+                targets = _stored_excuse_targets(obj)
                 # Serialize review with session corrections, then revalidate every
                 # stored target against current submitted ABSENT truth.
                 list(
@@ -360,11 +472,19 @@ def decide_request(
         obj.reviewed_at = timezone.now()
         obj.save()
         _audit("PARENT_REQUEST_DECIDED", obj, membership.user, request, decision=decision)
+        title = "صدر قرار طلب ولي الأمر"
+        if isinstance(obj, ParentExcuseRequest):
+            _complete_excuse_notices(obj)
+            title = {
+                "APPROVED": "اعتُمد طلب العذر",
+                "REJECTED": "رُفض طلب العذر",
+                "NEEDS_INFO": "طلبت المدرسة استكمال العذر",
+            }[decision]
         notify(
             obj.relation,
             kind="EXCUSE" if isinstance(obj, ParentExcuseRequest) else "CORRECTION",
             key=f"request:{type(obj).__name__}:{obj.id}:{obj.updated_at.isoformat()}",
-            title="صدر قرار طلب ولي الأمر",
+            title=title,
             body=note or obj.get_status_display(),
             requires_action=decision == "NEEDS_INFO",
         )
@@ -568,7 +688,8 @@ def sync_activity_notifications(relation):
         GuardianStudentRelation.objects.select_for_update(no_key=True, of=("self",))
         .select_related("school", "student")
         .filter(
-            id=relation.id, school_id=relation.school_id, user_id=relation.user_id, status="ACTIVE"
+            id=relation.id, school_id=relation.school_id, user_id=relation.user_id, status="ACTIVE",
+            can_view=True, receive_notifications=True,
         )
         .first()
     )

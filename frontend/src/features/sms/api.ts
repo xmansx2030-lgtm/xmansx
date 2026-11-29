@@ -90,10 +90,10 @@ export const getAbsenceSmsPreview = (date: string, page: number, signal?: AbortS
     { signal },
   );
 
-export const sendAbsenceSms = (date: string, studentIds: number[]) =>
+export const sendAbsenceSms = (date: string, studentIds: number[], expectedSchoolId: number) =>
   apiRequest<{ queued: number; skipped: number; queue_failed: number }>(
     "/school/sms/absences/send/",
-    { method: "POST", body: { date, student_ids: studentIds } },
+    { method: "POST", body: { date, student_ids: studentIds, expected_school_id: expectedSchoolId } },
   );
 
 export const getStudentSmsHistory = (studentId: number, page: number, signal?: AbortSignal) =>
