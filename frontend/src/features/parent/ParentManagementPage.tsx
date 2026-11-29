@@ -560,6 +560,7 @@ function RegistrationReview({
   const detail = useQuery({
     queryKey: detailKey,
     queryFn: ({ signal }) => getRegistrationDetail(id, signal),
+    staleTime: 0,
     retry: false,
   });
   const request = detail.data?.request;

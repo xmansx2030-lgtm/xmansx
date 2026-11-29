@@ -26,6 +26,7 @@ interface Fixture {
   date: string;
   parent_mobile: string;
   rejected_mobile: string;
+  desktop_tracking_mobile: string;
   expired_activation_url: string;
   employee: { id: number; mobile: string; student_id: number; student_name: string; identifier: string; membership_id: number; school_id: number; document_id: number };
   schools: FixtureSchool[];
@@ -696,7 +697,7 @@ test("rejected registration and expired activation expose no child data", async 
 for (const mobile of [false, true]) {
   test(`direct parent tracking on ${mobile ? "mobile" : "desktop"}`, async ({ browser, playwright }) => {
     const school = fixture.schools[mobile ? 1 : 0]!;
-    const phone = mobile ? fixture.rejected_mobile : fixture.parent_mobile;
+    const phone = mobile ? fixture.rejected_mobile : fixture.desktop_tracking_mobile;
     const context = await browser.newContext({
       baseURL: FRONTEND_URL,
       viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 },
@@ -761,10 +762,8 @@ for (const mobile of [false, true]) {
       await expect(dialog.getByText("مقدم الطلب والد الطالب.")).toBeVisible();
       await dialog.getByLabel("الطالب الذي تعتمد علاقته").selectOption(String(school.student_id));
       await dialog.getByLabel("توثيق التحقق من الهوية والصفة").fill("تم التحقق من هوية وصفة صاحب الطلب في بيئة الاختبار.");
-      if (mobile) {
-        await expect(dialog.getByText("جوال الطلب يختلف عن السجل المدرسي")).toBeVisible();
-        await dialog.getByRole("checkbox", { name: "ربط العلاقة برقم التواصل المدرسي الحالي" }).uncheck();
-      }
+      await expect(dialog.getByText("جوال الطلب يختلف عن السجل المدرسي")).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "ربط العلاقة برقم التواصل المدرسي الحالي" }).uncheck();
       await dialog.getByLabel("تسليم التفعيل", { exact: true }).selectOption(mobile ? "SMS" : "MANUAL");
       await dialog.getByRole("button", { name: "اعتماد الطلب وتسليم التفعيل" }).click();
       await expect(dialog.getByText("تم حفظ قرار المدرسة")).toBeVisible();
@@ -807,6 +806,7 @@ for (const mobile of [false, true]) {
         await page.getByRole("button", { name: "الدخول واستكمال التفعيل" }).click();
         await page.getByRole("button", { name: "ربط الابن بحسابي" }).click();
       }
+      await completeRecoveryEmail(page, phone, password!);
       await expect(page).toHaveURL(/\/parent$/);
       await page.goto(href);
       await expect(page.getByText("تم تفعيل حسابك وربط الطالب")).toBeVisible();
@@ -956,7 +956,7 @@ test("synthetic acceptance states and same-device account switching preserve iso
   expect((await download.body()).subarray(0, 5).toString()).toBe("%PDF-");
   await page.goto(`/parent/children/${third.relation_id}`);
   await expect(page.getByText("لم تسجل بصمة وصول", { exact: true })).toBeVisible();
-  await expect(page.getByText("غياب بصمة الوصول لا يعني غياب الطالب عن المدرسة.", { exact: true })).toBeVisible();
+  await expect(page.getByText("غياب بصمة الوصول لا يثبت الغياب عن المدرسة.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "تسجيل الخروج", exact: true }).click();
   await expect(page.getByRole("heading", { name: "تسجيل الدخول", exact: true })).toBeVisible();
   expect((await page.request.get(`/api/v1/parent/children/${first.relation_id}/`)).status()).toBe(403);
