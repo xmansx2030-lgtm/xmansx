@@ -25,8 +25,12 @@ logger = logging.getLogger("xmansx.sms")
 def _finish(notice_id: int, *, school_id: int, status: str,
             code: str = "", reference: str = "") -> None:
     with tenant_context(school_id=school_id), transaction.atomic():
-        notice = AbsenceSmsNotice.objects.select_for_update().get(id=notice_id, school_id=school_id)
-        if notice.status != AbsenceSmsStatus.SENDING:
+        notice = (
+            AbsenceSmsNotice.objects.select_for_update()
+            .filter(id=notice_id, school_id=school_id)
+            .first()
+        )
+        if notice is None or notice.status != AbsenceSmsStatus.SENDING:
             return
         notice.status = status
         notice.failure_code = code

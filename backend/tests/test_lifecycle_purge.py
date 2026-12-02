@@ -5,12 +5,14 @@ from datetime import date
 import pytest
 
 from academics.models import AcademicYear, AcademicYearStatus
+from attendance.models import DailyAbsenceStatus
 from audit.models import AuditLog
 from common.security.identifiers import (
     encrypt_national_id,
     mask_national_id,
     national_id_lookup_hash,
 )
+from school_sms.models import AbsenceSmsNotice, AbsenceSmsStatus, SmsProvider
 from students.models import (
     EnrollmentStatus,
     Grade,
@@ -347,6 +349,32 @@ def test_bulk_purge_graduated_and_transferred_only(role_client):
     log = AuditLog.objects.get(action="STUDENT_BULK_PURGE_COMPLETED")
     assert log.metadata["students"] == 6
     assert "خريج" not in str(log.metadata)
+
+
+@pytest.mark.django_db
+def test_bulk_purge_includes_absence_sms_for_selected_student(role_client):
+    client, school, _ = role_client(["SCHOOL_MANAGER"])
+    selected = _make_student(school, "1077000811", "خريج محدد", StudentStatus.GRADUATED)
+    other = _make_student(school, "1077000812", "خريج آخر", StudentStatus.GRADUATED)
+    for student in (selected, other):
+        AbsenceSmsNotice.objects.create(
+            school=school,
+            student=student,
+            attendance_date=date(2026, 9, 1),
+            absence_status=DailyAbsenceStatus.FULL,
+            provider=SmsProvider.DREAMS,
+            recipient_masked="******0000",
+            recipient_hash="a" * 64,
+            status=AbsenceSmsStatus.ACCEPTED,
+        )
+
+    preview, response = _bulk_purge_flow(client, [selected.id])
+
+    assert response.status_code == 202
+    assert StudentPurgeJob.objects.get(school=school).status == PurgeJobStatus.COMPLETED
+    assert preview["summary"]["رسائل الغياب النصية"] == 1
+    assert not Student.objects.filter(id=selected.id).exists()
+    assert list(AbsenceSmsNotice.objects.values_list("student_id", flat=True)) == [other.id]
 
 
 @pytest.mark.django_db
