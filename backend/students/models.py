@@ -275,6 +275,9 @@ class StudentPurgeJob(TimestampedModel):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="purge_jobs"
     )
     reason = models.CharField(max_length=100, blank=True, default="")  # مثل: GRADUATED
+    confirmation_digest = models.CharField(
+        max_length=64, blank=True, default="", db_default="", editable=False,
+    )
     status = models.CharField(
         max_length=20, choices=PurgeJobStatus.choices, default=PurgeJobStatus.PENDING
     )
@@ -301,6 +304,11 @@ class StudentPurgeJob(TimestampedModel):
                 fields=["school"],
                 condition=models.Q(status__in=["PENDING", "RUNNING"]),
                 name="uniq_running_purge_per_school",
+            ),
+            models.UniqueConstraint(
+                fields=["confirmation_digest"],
+                condition=~models.Q(confirmation_digest=""),
+                name="uniq_purge_confirmation_digest",
             ),
         ]
 

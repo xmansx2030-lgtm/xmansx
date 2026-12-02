@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArrowRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
@@ -58,6 +58,9 @@ export function InactiveStudentsPage() {
   const [confirmText, setConfirmText] = useState("");
   const [activeJobId, setActiveJobId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [purgeNotice, setPurgeNotice] = useState<string | null>(null);
+  const previewInFlight = useRef(false);
+  const confirmationInFlight = useRef(false);
 
   const students = useQuery({
     queryKey: schoolScopedKey(schoolId, "inactive-students", { filter, page, search, importJobId }),
@@ -95,6 +98,21 @@ export function InactiveStudentsPage() {
     void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "students") });
   };
 
+  function handlePurgeError(e: unknown, fallback: string) {
+    if (e instanceof ApiError) {
+      if (["PURGE_SELECTION_GONE", "PURGE_PREVIEW_STALE", "STUDENT_NOT_FOUND"].includes(e.code)) {
+        setPage(1);
+        refresh();
+      }
+      if (e.code === "PURGE_SELECTION_GONE") {
+        setError(null);
+        setPurgeNotice(e.message);
+        return;
+      }
+    }
+    fail(e, fallback);
+  }
+
   const statusMutation = useMutation({
     mutationFn: ({ ids, status }: { ids: number[]; status: string }) =>
       bulkSetStatus(ids, status),
@@ -107,27 +125,36 @@ export function InactiveStudentsPage() {
 
   const previewMutation = useMutation({
     mutationFn: (ids: number[]) => purgePreview(ids),
-    onSuccess: (data) => {
+    onSuccess: (data, ids) => {
+      if (data.summary.students !== ids.length) {
+        setError("تعذر مطابقة معاينة الحذف مع التحديد. أعد تحديد السجلات.");
+        refresh();
+        return;
+      }
       setError(null);
       setPreview(data);
       setConfirmText("");
     },
-    onError: (e) => fail(e, "تعذرت معاينة الحذف."),
+    onError: (e) => handlePurgeError(e, "تعذرت معاينة الحذف."),
+    onSettled: () => { previewInFlight.current = false; },
   });
 
   const purgeMutation = useMutation({
     mutationFn: (token: string) => createPurge(token, filter || "MANUAL_SELECTION"),
+    retry: (count, e) => count < 1 && e instanceof ApiError && (e.status === 0 || e.status >= 500),
     onSuccess: (job: PurgeJob) => {
       setError(null);
       setPreview(null);
+      queryClient.setQueryData(schoolScopedKey(schoolId, "purge-job", job.id), job);
       setActiveJobId(job.id);
       setSelected(new Set());
       setPage(1);
     },
     onError: (e) => {
       setPreview(null);
-      fail(e, "تعذر بدء الحذف.");
+      handlePurgeError(e, "تعذر بدء الحذف.");
     },
+    onSettled: () => { confirmationInFlight.current = false; },
   });
 
   const rows = students.data?.results ?? [];
@@ -141,15 +168,30 @@ export function InactiveStudentsPage() {
     filter === "missing" && selectedRows.some((row) => row.same_name_other_masks?.length);
   const expectedConfirm = preview ? `حذف ${preview.summary.students} ${studentCountLabel(schoolType)}` : "";
   const jobData = purgeJob.data;
-  const jobDone =
-    jobData && ["COMPLETED", "PARTIALLY_FAILED", "FAILED"].includes(jobData.status);
+  const finishedJobId = jobData && ["COMPLETED", "PARTIALLY_FAILED", "FAILED"].includes(jobData.status)
+    ? jobData.id
+    : null;
+  const jobDone = finishedJobId !== null;
+
+  function requestPurgePreview(ids: number[]) {
+    if (ids.length === 0 || preview || previewInFlight.current || confirmationInFlight.current) return;
+    previewInFlight.current = true;
+    setPurgeNotice(null);
+    previewMutation.mutate(ids);
+  }
+
+  function confirmPurge() {
+    if (!preview || confirmText.trim() !== expectedConfirm || confirmationInFlight.current) return;
+    confirmationInFlight.current = true;
+    purgeMutation.mutate(preview.confirmation_token);
+  }
 
   useEffect(() => {
-    if (jobDone) {
+    if (finishedJobId !== null) {
       void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "inactive-students") });
       void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "students") });
     }
-  }, [jobDone, queryClient, schoolId]);
+  }, [finishedJobId, queryClient, schoolId]);
 
   return (
     <div className="ds-page">
@@ -235,6 +277,11 @@ export function InactiveStudentsPage() {
           {error}
         </p>
       )}
+      {purgeNotice && (
+        <p role="status" className="mb-3 rounded-lg bg-slate-100 p-3 text-sm text-slate-700">
+          {purgeNotice}
+        </p>
+      )}
 
       {/* شريط تقدم الحذف الجاري */}
       {activeJobId !== null && jobData && (
@@ -304,7 +351,7 @@ export function InactiveStudentsPage() {
               <Button
                 variant="danger"
                 disabled={!selectedArePurgeable || selectedHavePossibleMatches || previewMutation.isPending}
-                onClick={() => previewMutation.mutate([...selected])}
+                onClick={() => requestPurgePreview([...selected])}
                 title={
                   selected.size > 0 && !selectedArePurgeable
                     ? `صنّف ${studentsLabel} ${schoolType === "GIRLS" ? "كمنتقلات أو خريجات" : "كمنتقلين أو متخرجين"} أولًا`
@@ -329,7 +376,7 @@ export function InactiveStudentsPage() {
             <Button
               variant="danger"
               disabled={selected.size === 0 || previewMutation.isPending}
-              onClick={() => previewMutation.mutate([...selected])}
+              onClick={() => requestPurgePreview([...selected])}
             >
               {girls ? "حذف المحددات نهائيًا" : "حذف المحددين نهائيًا"}
             </Button>
@@ -338,7 +385,7 @@ export function InactiveStudentsPage() {
             <Button
               variant="danger"
               disabled={previewMutation.isPending}
-              onClick={() => previewMutation.mutate(rows.map((r) => r.id))}
+              onClick={() => requestPurgePreview(rows.map((r) => r.id))}
             >
               {filter === "GRADUATED"
                 ? `حذف جميع ${girls ? "الخريجات المعروضات" : "الخريجين المعروضين"} (${rows.length})`
@@ -489,7 +536,7 @@ export function InactiveStudentsPage() {
               <Button
                 variant="danger"
                 disabled={confirmText.trim() !== expectedConfirm || purgeMutation.isPending}
-                onClick={() => purgeMutation.mutate(preview.confirmation_token)}
+                onClick={confirmPurge}
               >
                 {purgeMutation.isPending ? "جارٍ البدء..." : "حذف نهائي"}
               </Button>

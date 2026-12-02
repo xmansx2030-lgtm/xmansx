@@ -16,7 +16,7 @@ from common.errors import ApiError
 from common.pagination import DefaultPagination
 from memberships.api_base import SETTINGS_WRITE_ROLES, SchoolScopedAPIView
 from memberships.models import SchoolRole
-from students.models import Student, StudentPurgeJob, StudentStatus
+from students.models import PurgeJobStatus, Student, StudentPurgeJob, StudentStatus
 from students.services import lifecycle as lifecycle_service
 from students.services import purge as purge_service
 from students.tasks import run_purge_job
@@ -270,7 +270,8 @@ class PurgeCreateView(SchoolScopedAPIView):
             reason=serializer.validated_data.get("reason", ""),
             request=request,
         )
-        run_purge_job.delay(job.id)
+        if job.status == PurgeJobStatus.PENDING:
+            run_purge_job.delay(job.id)
         return Response(_serialize_purge_job(job), status=http_status.HTTP_202_ACCEPTED)
 
 

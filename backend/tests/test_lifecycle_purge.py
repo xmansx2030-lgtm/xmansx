@@ -400,19 +400,84 @@ def test_purge_preview_stale_on_status_change(role_client):
 
 
 @pytest.mark.django_db
-def test_purge_token_single_use_and_invalid(role_client):
-    client, school, _ = role_client(["SCHOOL_MANAGER"])
-    student = _make_student(school, "1077000902", "مرة واحدة", StudentStatus.GRADUATED)
-    _, first = _bulk_purge_flow(client, [student.id])
-    assert first.status_code == 202
-    # نفس الـ token مرة ثانية → مرفوض (استخدم ومسح)
-    second = client.post(
+def test_unknown_purge_token_is_rejected(role_client):
+    client, _, _ = role_client(["SCHOOL_MANAGER"])
+    response = client.post(
         PURGE_URL,
-        {"confirmation_token": "invalid-or-used-token"},
+        {"confirmation_token": "unknown-token"},
         content_type="application/json",
     )
-    assert second.status_code == 409
-    assert second.json()["code"] == "PURGE_PREVIEW_STALE"
+    assert response.status_code == 409
+    assert response.json()["code"] == "PURGE_PREVIEW_STALE"
+
+
+@pytest.mark.django_db
+def test_repeated_purge_preview_and_confirmation_return_the_same_job(role_client):
+    client, school, _ = role_client(["SCHOOL_MANAGER"])
+    student = _make_student(school, "1077000902", "مرة واحدة", StudentStatus.GRADUATED)
+    selection = {"student_ids": [student.id]}
+    preview = client.post(PREVIEW_URL, selection, content_type="application/json")
+    same_preview = client.post(PREVIEW_URL, selection, content_type="application/json")
+    assert preview.status_code == same_preview.status_code == 200
+    token = preview.json()["confirmation_token"]
+    assert same_preview.json()["confirmation_token"] == token
+
+    data = {"confirmation_token": token}
+    first = client.post(PURGE_URL, data, content_type="application/json")
+    assert first.status_code == 202
+    replay = client.post(PURGE_URL, data, content_type="application/json")
+
+    assert replay.status_code == 202
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["status"] == PurgeJobStatus.COMPLETED
+    assert replay.json()["deleted_students"] == 1
+    assert StudentPurgeJob.objects.filter(school=school).count() == 1
+    assert AuditLog.objects.filter(action="STUDENT_BULK_PURGE_STARTED").count() == 1
+    assert not Student.objects.filter(pk=student.pk).exists()
+
+
+@pytest.mark.django_db
+def test_purge_confirmation_belongs_to_the_manager_who_previewed(role_client):
+    client, school, _ = role_client(["SCHOOL_MANAGER"])
+    other, _, _ = role_client(["SCHOOL_MANAGER"], school=school)
+    student = _make_student(school, "1077000912", "طالب تجريبي", StudentStatus.GRADUATED)
+    preview = client.post(
+        PREVIEW_URL, {"student_ids": [student.pk]}, content_type="application/json"
+    )
+    assert preview.status_code == 200
+    data = {"confirmation_token": preview.json()["confirmation_token"]}
+
+    denied = other.post(PURGE_URL, data, content_type="application/json")
+    assert denied.status_code == 409
+    assert Student.objects.filter(pk=student.pk).exists()
+    accepted = client.post(PURGE_URL, data, content_type="application/json")
+    assert accepted.status_code == 202
+    denied_replay = other.post(PURGE_URL, data, content_type="application/json")
+    assert denied_replay.status_code == 409
+
+
+@pytest.mark.django_db
+def test_confirm_detects_selection_removed_by_another_purge(role_client):
+    client, school, _ = role_client(["SCHOOL_MANAGER"])
+    student = _make_student(school, "1077000922", "سجل محدد", StudentStatus.GRADUATED)
+    other = _make_student(school, "1077000923", "سجل ثانٍ", StudentStatus.GRADUATED)
+    preview = client.post(
+        PREVIEW_URL, {"student_ids": [student.pk]}, content_type="application/json"
+    )
+    assert preview.status_code == 200
+    _, larger_purge = _bulk_purge_flow(client, [student.pk, other.pk])
+    assert larger_purge.status_code == 202
+
+    result = client.post(
+        PURGE_URL,
+        {"confirmation_token": preview.json()["confirmation_token"]},
+        content_type="application/json",
+    )
+    assert result.status_code == 409
+    assert result.json()["code"] == "PURGE_SELECTION_GONE"
+    job = StudentPurgeJob.objects.get(school=school)
+    assert job.status == PurgeJobStatus.COMPLETED
+    assert job.deleted_students == 2
 
 
 @pytest.mark.django_db

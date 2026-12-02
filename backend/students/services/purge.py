@@ -23,6 +23,7 @@ from django.db import transaction
 
 from audit.services import record_event
 from common.errors import ApiError
+from schools.models import School
 from students.models import (
     PurgeJobStatus,
     Student,
@@ -83,23 +84,38 @@ def collect_summary(student_ids: list[int]) -> dict:
     return summary
 
 
+def _confirmed_job(*, school, actor, digest: str) -> StudentPurgeJob | None:
+    return StudentPurgeJob.objects.filter(
+        school=school, created_by=actor, confirmation_digest=digest,
+    ).first()
+
+
+@transaction.atomic
 def create_purge_preview(*, school, actor, student_ids: list[int]) -> dict:
+    School.objects.select_for_update().only("id").get(pk=school.pk)
     students = get_students_for_school(school=school, student_ids=student_ids)
     _validate_purgeable(students)
     _ensure_no_running_job(school)
 
     summary = collect_summary([s.id for s in students])
-    token = secrets.token_urlsafe(24)
+    fingerprint = _selection_fingerprint(students)
+    selection_key = f"purge-selection:{school.id}:{actor.id}:{fingerprint}"
+    token = cache.get(selection_key)
+    if token is None or _confirmed_job(
+        school=school, actor=actor, digest=hashlib.sha256(token.encode()).hexdigest(),
+    ) is not None:
+        token = secrets.token_urlsafe(24)
     cache.set(
         f"purge-preview:{token}",
         {
             "school_id": school.id,
             "actor_id": actor.id,
             "student_ids": [s.id for s in students],
-            "fingerprint": _selection_fingerprint(students),
+            "fingerprint": fingerprint,
         },
         timeout=PREVIEW_TTL_SECONDS,
     )
+    cache.set(selection_key, token, timeout=PREVIEW_TTL_SECONDS)
     return {
         "confirmation_token": token,
         "summary": summary,
@@ -116,22 +132,37 @@ def _ensure_no_running_job(school) -> None:
         )
 
 
+@transaction.atomic
 def create_purge_job(*, school, actor, confirmation_token: str, reason: str = "",
                      request=None) -> StudentPurgeJob:
-    payload = cache.get(f"purge-preview:{confirmation_token}")
-    if payload is None or payload["school_id"] != school.id:
+    School.objects.select_for_update().only("id").get(pk=school.pk)
+    digest = hashlib.sha256(confirmation_token.encode()).hexdigest()
+    existing = _confirmed_job(school=school, actor=actor, digest=digest)
+    if existing is not None:
+        return existing
+
+    cache_key = f"purge-preview:{confirmation_token}"
+    payload = cache.get(cache_key)
+    if payload is None or payload["school_id"] != school.id or payload["actor_id"] != actor.id:
         raise ApiError(
             "PURGE_PREVIEW_STALE",
             "انتهت صلاحية معاينة الحذف — أعد المعاينة ثم أكد من جديد.",
             status_code=409,
         )
     students = list(Student.objects.filter(school=school, id__in=payload["student_ids"]))
+    if not students:
+        cache.delete(cache_key)
+        raise ApiError(
+            "PURGE_SELECTION_GONE",
+            "السجلات المحددة لم تعد موجودة في المدرسة.",
+            status_code=409,
+        )
     # إعادة تحقق كاملة: أي تغير في المجموعة أو حالاتها منذ المعاينة يرفض
     if (
         len(students) != len(payload["student_ids"])
         or _selection_fingerprint(students) != payload["fingerprint"]
     ):
-        cache.delete(f"purge-preview:{confirmation_token}")
+        cache.delete(cache_key)
         raise ApiError(
             "PURGE_PREVIEW_STALE",
             "تغيرت بيانات الطلاب منذ المعاينة — أعد المعاينة ثم أكد من جديد.",
@@ -139,12 +170,12 @@ def create_purge_job(*, school, actor, confirmation_token: str, reason: str = ""
         )
     _validate_purgeable(students)
     _ensure_no_running_job(school)
-    cache.delete(f"purge-preview:{confirmation_token}")  # token يستخدم مرة واحدة
 
     job = StudentPurgeJob.objects.create(
         school=school,
         created_by=actor,
         reason=reason[:100],
+        confirmation_digest=digest,
         student_ids=[s.id for s in students],
         total_students=len(students),
     )
@@ -157,6 +188,7 @@ def create_purge_job(*, school, actor, confirmation_token: str, reason: str = ""
         target_id=job.id,
         metadata={"students": job.total_students, "reason": job.reason},
     )
+    transaction.on_commit(lambda: cache.delete(cache_key), robust=True)
     return job
 
 
