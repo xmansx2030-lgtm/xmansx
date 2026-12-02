@@ -153,10 +153,14 @@ function AttendanceSessionForm() {
     return () => window.clearTimeout(timer);
   }, [editDeadline]);
   const reasonRequired = canPrepareAdministratively && (editing || administrative);
-  const monitoringSectionId = (location.state as { monitoringSectionId?: number } | null)?.monitoringSectionId;
+  const returnContext = location.state as { monitoringSectionId?: number; returnToRegister?: boolean } | null;
+  const monitoringSectionId = returnContext?.monitoringSectionId;
+  const returnToRegister = administrative && returnContext?.returnToRegister === true;
   const returnToSection = monitoringSectionId !== undefined && String(monitoringSectionId) === sectionId;
   const monitoringStatus = returnToSection || session?.status === "SUBMITTED" ? "ALL" : "INCOMPLETE";
-  const backTo = administrative
+  const backTo = returnToRegister
+    ? `/attendance/register?section=${sectionId}&date=${target.date}`
+    : administrative
     ? `/attendance/monitoring?date=${target.date}&period=${target.period_sequence}&status=${monitoringStatus}${returnToSection ? `&section=${monitoringSectionId}` : ""}`
     : "/workspace";
 
@@ -256,7 +260,7 @@ function AttendanceSessionForm() {
         <ErrorState error={previewQuery.error} />
         <p className="mt-3">
           <Link to={backTo} className="text-blue-700 underline">
-            {administrative ? "العودة للمتابعة" : "العودة للرئيسية"}
+            {returnToRegister ? "العودة لسجل الفصل" : administrative ? "العودة للمتابعة" : "العودة للرئيسية"}
           </Link>
         </p>
       </section>
@@ -305,7 +309,7 @@ function AttendanceSessionForm() {
               to={backTo}
               className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-center text-sm font-bold text-slate-700 hover:bg-slate-50 sm:w-auto"
             >
-              {returnToSection ? "العودة لمتابعة الفصل" : "إلغاء واختيار فصل آخر"}
+              {returnToRegister ? "العودة لسجل الفصل" : returnToSection ? "العودة لمتابعة الفصل" : "إلغاء واختيار فصل آخر"}
             </Link>
             <Button
               className="w-full justify-center sm:w-auto"
@@ -425,7 +429,7 @@ function AttendanceSessionForm() {
             className={`inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition sm:w-auto ${administrative ? "bg-white/10 text-white ring-1 ring-white/15 hover:bg-white/15" : "border border-slate-300 bg-white text-teal-800 hover:bg-teal-50"}`}
           >
             <ArrowRight aria-hidden size={17} />
-            العودة للمتابعة
+            {returnToRegister ? "العودة لسجل الفصل" : "العودة للمتابعة"}
           </Link>
         )}
       >

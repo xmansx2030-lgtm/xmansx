@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, Clock3, Layers3, LoaderCircle, RefreshCw } from "lucide-react";
+import { Activity, AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, ClipboardList, Clock3, Layers3, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -174,6 +174,9 @@ export function MonitoringPage() {
   if (wrongDate) return <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6"><p className="font-bold text-amber-950">هذا الرابط يخص يومًا سابقًا. افتح حصص اليوم لمتابعة التحضير.</p><Link to="/attendance/monitoring" className="mt-4 inline-block text-amber-900 underline">متابعة اليوم</Link></section>;
   if (!data) return null;
 
+  const registerQuery = new URLSearchParams({ date: data.date });
+  if (selectedSectionId !== null) registerQuery.set("section", String(selectedSectionId));
+
   return (
     <div className="ds-page">
       <PageHeader
@@ -184,7 +187,20 @@ export function MonitoringPage() {
         tone="executive"
         badge={data.period?.name ?? "خارج وقت الحصص"}
         meta={data.period ? <span data-testid="monitoring-period"><Clock3 aria-hidden size={14} className="inline" /> {data.period.name} · <span dir="ltr">{data.period.start_time} – {data.period.end_time}</span>{data.alert && <> · التنبيه <span dir="ltr">{data.alert.alert_at}</span> ({data.alert.minutes} دقيقة)</>}</span> : <span data-testid="monitoring-no-period">لا توجد حصة دراسية نشطة حاليًا — لا تنبيهات خارج الحصص.</span>}
-        actions={<div className="flex flex-wrap items-center gap-2">{lastUpdated && <span className="text-xs text-slate-300" data-testid="last-updated">آخر تحديث: {lastUpdated}</span>}<Button variant="header" onClick={refreshMonitoring} disabled={query.isFetching} data-testid="manual-refresh"><RefreshCw aria-hidden size={17} className={query.isFetching ? "animate-spin" : ""} /> تحديث</Button></div>}
+        actions={(
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to={`/attendance/register?${registerQuery}`}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-white px-4 text-sm font-bold text-teal-950 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <ClipboardList aria-hidden size={17} /> سجل حضور الفصل
+            </Link>
+            {lastUpdated && <span className="text-xs text-slate-300" data-testid="last-updated">آخر تحديث: {lastUpdated}</span>}
+            <Button variant="header" onClick={refreshMonitoring} disabled={query.isFetching} data-testid="manual-refresh">
+              <RefreshCw aria-hidden size={17} className={query.isFetching ? "animate-spin" : ""} /> تحديث
+            </Button>
+          </div>
+        )}
       />
 
       {query.isError && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-950">تعذر تحديث المتابعة. تُعرض آخر بيانات متاحة للحصة.</p>}
@@ -312,16 +328,24 @@ export function MonitoringPage() {
                         <span className="min-w-24">{section.teacher_name ?? "—"}</span>
                       </div>
                       {data.period && (
-                        <Link
-                          to={`/attendance/section/${section.section_id}?date=${data.date}&period=${data.period?.sequence}`}
-                          state={selectedSectionId === null ? undefined : { monitoringSectionId: selectedSectionId }}
-                          data-testid={`${section.attendance_status === "SUBMITTED" ? "correct" : "prepare"}-section-${section.section_id}`}
-                          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
-                        >
-                          <ClipboardCheck aria-hidden size={17} />
-                          {section.attendance_status === "SUBMITTED" ? "عرض / تصحيح التحضير" : section.attendance_status === "IN_PROGRESS" ? "استكمال التحضير" : "تحضير الفصل"}
-                          <ArrowLeft aria-hidden size={15} />
-                        </Link>
+                        <div className="flex flex-wrap gap-2">
+                          <Link
+                            to={`/attendance/section/${section.section_id}?date=${data.date}&period=${data.period?.sequence}`}
+                            state={selectedSectionId === null ? undefined : { monitoringSectionId: selectedSectionId }}
+                            data-testid={`${section.attendance_status === "SUBMITTED" ? "correct" : "prepare"}-section-${section.section_id}`}
+                            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
+                          >
+                            <ClipboardCheck aria-hidden size={17} />
+                            {section.attendance_status === "SUBMITTED" ? "عرض / تصحيح التحضير" : section.attendance_status === "IN_PROGRESS" ? "استكمال التحضير" : "تحضير الفصل"}
+                            <ArrowLeft aria-hidden size={15} />
+                          </Link>
+                          <Link
+                            to={`/attendance/register?section=${section.section_id}&date=${data.date}`}
+                            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-teal-200 bg-white px-3 py-2 text-sm font-bold text-teal-900 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700"
+                          >
+                            <ClipboardList aria-hidden size={16} /> سجل اليوم
+                          </Link>
+                        </div>
                       )}
                     </li>
                   );

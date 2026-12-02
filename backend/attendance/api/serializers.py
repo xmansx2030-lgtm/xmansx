@@ -25,6 +25,48 @@ class StartSessionSerializer(serializers.Serializer):
         return attrs
 
 
+class ClassRegisterQuerySerializer(serializers.Serializer):
+    date = serializers.DateField(required=False)
+
+
+class ClassRegisterSectionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    grade_name = serializers.CharField()
+    department = serializers.CharField(allow_blank=True)
+
+
+class ClassRegisterPeriodSerializer(serializers.Serializer):
+    sequence = serializers.IntegerField()
+    name = serializers.CharField()
+    start_time = serializers.CharField(allow_null=True)
+    end_time = serializers.CharField(allow_null=True)
+    status = serializers.ChoiceField(
+        choices=["SUBMITTED", "IN_PROGRESS", "NOT_RECORDED", "UPCOMING"]
+    )
+    session_id = serializers.IntegerField(allow_null=True)
+    session_updated_at = serializers.DateTimeField(allow_null=True)
+    can_prepare = serializers.BooleanField()
+
+
+class ClassRegisterStudentSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    full_name = serializers.CharField()
+    absences = serializers.DictField(child=serializers.ChoiceField(choices=["ABSENT", "EXCUSED"]))
+
+
+class ClassRegisterSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    today = serializers.DateField()
+    school_name = serializers.CharField()
+    section = ClassRegisterSectionSerializer()
+    schedule_status = serializers.ChoiceField(
+        choices=["SCHEDULED", "NON_SCHOOL_DAY", "UNKNOWN"]
+    )
+    periods = ClassRegisterPeriodSerializer(many=True)
+    students = ClassRegisterStudentSerializer(many=True)
+
+
 class AdministrativePeriodSerializer(serializers.Serializer):
     date = serializers.DateField()
     period_sequence = serializers.IntegerField(min_value=1, max_value=99)

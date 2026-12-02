@@ -17,6 +17,8 @@ from attendance.api.serializers import (
     AdministrativeSubmitSerializer,
     AttendancePreviewSerializer,
     AttendanceSectionSerializer,
+    ClassRegisterQuerySerializer,
+    ClassRegisterSerializer,
     CorrectStudentAttendanceResponseSerializer,
     CorrectStudentAttendanceSerializer,
     CurrentPeriodResponseSerializer,
@@ -525,6 +527,28 @@ class SectionQrView(SchoolScopedAPIView):
 
 
 MONITORING_ROLES = (SchoolRole.SCHOOL_MANAGER, SchoolRole.VICE_PRINCIPAL)
+
+
+class ClassRegisterView(SchoolScopedAPIView):
+    read_roles = MONITORING_ROLES
+
+    @extend_schema(parameters=[ClassRegisterQuerySerializer], responses=ClassRegisterSerializer)
+    def get(self, request, section_id):
+        from attendance.selectors.class_register import get_class_register
+
+        query = ClassRegisterQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        now = school_now(request.school)
+        attendance_date = query.validated_data.get("date", now.date())
+        if attendance_date > now.date():
+            raise ApiError("VALIDATION_ERROR", "اختر تاريخ اليوم أو يومًا سابقًا.")
+        section = get_object_or_404(
+            Section.objects.select_related("grade"), school=request.school, id=section_id,
+        )
+        result = get_class_register(
+            school=request.school, section=section, attendance_date=attendance_date, now=now,
+        )
+        return Response(ClassRegisterSerializer(result).data)
 
 
 class PreparationTodayView(SchoolScopedAPIView):
