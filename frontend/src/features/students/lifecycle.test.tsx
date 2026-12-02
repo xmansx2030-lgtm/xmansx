@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -123,6 +123,97 @@ describe("InactiveStudentsPage", () => {
     await user.click(screen.getByRole("button", { name: "التالي" }));
     expect(await screen.findByRole("checkbox", { name: "تحديد خريج ثانٍ ******0002" })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "حذف المحددين نهائيًا" })).toBeDisabled();
+  });
+
+  it("retries a lost confirmation with the same token and displays the completed receipt", async () => {
+    const confirmations: unknown[] = [];
+    let completed = false;
+    mockApi({
+      "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) },
+      "/student-purges/preview/": {
+        body: {
+          confirmation_token: "test-receipt",
+          summary: { students: 1, database_records: 2 },
+          expires_in_seconds: 600,
+        },
+      },
+      "/student-purges/": (init) => {
+        confirmations.push(JSON.parse(String(init?.body)));
+        if (confirmations.length === 1) {
+          return {
+            status: 503,
+            body: { code: "SERVICE_UNAVAILABLE", message: "تعذر الاتصال بالخادم." },
+          };
+        }
+        completed = true;
+        return {
+          status: 202,
+          body: {
+            id: 7, status: "COMPLETED", reason: "MANUAL_SELECTION",
+            total_students: 1, processed_students: 1, deleted_students: 1,
+            failed_students: 0, db_records_deleted: 2,
+            storage_objects_deleted: 0, storage_objects_failed: 0,
+          },
+        };
+      },
+      "/students/inactive/": () => ({
+        body: completed ? { ...INACTIVE_PAGE, count: 1, results: INACTIVE_PAGE.results.slice(1) } : INACTIVE_PAGE,
+      }),
+    });
+
+    renderApp("/students/inactive");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "تحديد خريج أول ******0001" }));
+    await user.click(screen.getByRole("button", { name: "حذف المحددين نهائيًا" }));
+    await user.type(await screen.findByTestId("purge-confirm-input"), "حذف 1 طالبًا");
+    const confirm = screen.getByRole("button", { name: "حذف نهائي" });
+    act(() => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+    });
+
+    expect(await screen.findByText("اكتمل الحذف النهائي", {}, { timeout: 2500 }))
+      .toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("خريج أول")).not.toBeInTheDocument());
+    expect(screen.getByText("خريج ثانٍ")).toBeInTheDocument();
+    expect(confirmations).toEqual([
+      { confirmation_token: "test-receipt", reason: "MANUAL_SELECTION" },
+      { confirmation_token: "test-receipt", reason: "MANUAL_SELECTION" },
+    ]);
+  });
+
+  it("refreshes the list when a separate purge already removed the selection", async () => {
+    let removed = false;
+    const message = "السجلات المحددة لم تعد موجودة في المدرسة.";
+    mockApi({
+      "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) },
+      "/student-purges/preview/": {
+        body: {
+          confirmation_token: "overlapping-preview",
+          summary: { students: 1, database_records: 2 },
+          expires_in_seconds: 600,
+        },
+      },
+      "/student-purges/": () => {
+        removed = true;
+        return { status: 409, body: { code: "PURGE_SELECTION_GONE", message } };
+      },
+      "/students/inactive/": () => ({
+        body: removed ? { ...INACTIVE_PAGE, count: 1, results: INACTIVE_PAGE.results.slice(1) } : INACTIVE_PAGE,
+      }),
+    });
+
+    renderApp("/students/inactive");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "تحديد خريج أول ******0001" }));
+    await user.click(screen.getByRole("button", { name: "حذف المحددين نهائيًا" }));
+    await user.type(await screen.findByTestId("purge-confirm-input"), "حذف 1 طالبًا");
+    await user.click(screen.getByRole("button", { name: "حذف نهائي" }));
+
+    expect(await screen.findByText(message)).toHaveAttribute("role", "status");
+    await waitFor(() => expect(screen.queryByText("خريج أول")).not.toBeInTheDocument());
+    expect(screen.getByText("خريج ثانٍ")).toBeInTheDocument();
+    expect(screen.queryByTestId("purge-progress")).not.toBeInTheDocument();
   });
 
   it("vice principal sees list without purge controls", async () => {
