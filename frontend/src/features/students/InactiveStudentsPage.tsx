@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArrowRight } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
@@ -8,6 +8,7 @@ import { activeJobPollingInterval } from "@/app/polling";
 import { Button } from "@/components/Button";
 import { ErrorState } from "@/components/ErrorState";
 import { PageHeader } from "@/components/PageHeader";
+import { Pagination } from "@/components/Pagination";
 import { Spinner } from "@/components/Spinner";
 import { schoolScopedKey, useMe } from "@/features/auth/useMe";
 import { useActiveSchoolId } from "@/features/settings/hooks";
@@ -72,7 +73,6 @@ export function InactiveStudentsPage() {
         signal,
       ),
     enabled: schoolId > 0,
-    placeholderData: (previous) => previous,
   });
 
   const purgeJob = useQuery({
@@ -121,7 +121,8 @@ export function InactiveStudentsPage() {
       setError(null);
       setPreview(null);
       setActiveJobId(job.id);
-      refresh();
+      setSelected(new Set());
+      setPage(1);
     },
     onError: (e) => {
       setPreview(null);
@@ -142,6 +143,13 @@ export function InactiveStudentsPage() {
   const jobData = purgeJob.data;
   const jobDone =
     jobData && ["COMPLETED", "PARTIALLY_FAILED", "FAILED"].includes(jobData.status);
+
+  useEffect(() => {
+    if (jobDone) {
+      void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "inactive-students") });
+      void queryClient.invalidateQueries({ queryKey: schoolScopedKey(schoolId, "students") });
+    }
+  }, [jobDone, queryClient, schoolId]);
 
   return (
     <div className="ds-page">
@@ -429,6 +437,16 @@ export function InactiveStudentsPage() {
           </div>
         </div>
       )}
+
+      <Pagination
+        page={page}
+        hasPrevious={page > 1}
+        hasNext={Boolean(students.data?.next)}
+        onChange={(nextPage) => {
+          setPage(nextPage);
+          setSelected(new Set());
+        }}
+      />
 
       {/* حوار تأكيد الحذف النهائي */}
       {preview && (

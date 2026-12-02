@@ -4,6 +4,7 @@ from attendance.api import views
 
 urlpatterns = [
     path("attendance/preparation/today/", views.PreparationTodayView.as_view()),
+    path("attendance/register/sections/<int:section_id>/", views.ClassRegisterView.as_view()),
     path(
         "attendance/admin/sections/<int:section_id>/preview/",
         views.AdministrativePreviewView.as_view(),

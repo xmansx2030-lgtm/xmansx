@@ -149,6 +149,10 @@ export const routes = [
                         lazy: async () => ({ Component: (await import("@/features/attendance/MonitoringPage")).MonitoringPage }),
                       },
                       {
+                        path: "attendance/register",
+                        lazy: async () => ({ Component: (await import("@/features/attendance/ClassRegisterPage")).ClassRegisterPage }),
+                      },
+                      {
                         path: "attendance/analytics",
                         lazy: async () => ({ Component: (await import("@/features/attendance/AnalyticsPage")).AnalyticsPage }),
                       },

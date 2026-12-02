@@ -197,6 +197,36 @@ export interface PreparationPeriod extends CurrentPeriod {
   sections: MonitoringSection[];
 }
 
+export interface RegisterPeriod {
+  sequence: number;
+  name: string;
+  start_time: string | null;
+  end_time: string | null;
+  status: "SUBMITTED" | "IN_PROGRESS" | "NOT_RECORDED" | "UPCOMING";
+  session_id: number | null;
+  session_updated_at: string | null;
+  can_prepare: boolean;
+}
+
+export interface RegisterStudent {
+  id: number;
+  full_name: string;
+  absences: Partial<Record<string, "ABSENT" | "EXCUSED">>;
+}
+
+export interface ClassRegister {
+  date: string;
+  today: string;
+  school_name: string;
+  section: Pick<AttendanceSection, "id" | "name" | "grade_name" | "department">;
+  schedule_status: "SCHEDULED" | "NON_SCHOOL_DAY" | "UNKNOWN";
+  periods: RegisterPeriod[];
+  students: RegisterStudent[];
+}
+
+export const getClassRegister = (sectionId: number, date: string, signal?: AbortSignal) =>
+  apiRequest<ClassRegister>(`/attendance/register/sections/${sectionId}/${date ? `?${new URLSearchParams({ date })}` : ""}`, { signal });
+
 export interface PreparationToday {
   date: string;
   school_time: string;

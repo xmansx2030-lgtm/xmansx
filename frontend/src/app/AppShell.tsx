@@ -231,9 +231,17 @@ export function AppShell() {
   const drawerRef = useDialogA11y<HTMLElement>(mobileMenuOpen, () => setMobileMenuOpen(false));
   const teacherOnlyNav = hasTeacherRole && items.length === 3;
   const isAttendanceSession = location.pathname.startsWith("/attendance/section/");
-  const currentItem = items.find((item) => item.to === location.pathname)
+  const isClassRegister = location.pathname === "/attendance/register";
+  const navigationPath = isClassRegister ? "/attendance/monitoring" : location.pathname;
+  const currentItem = items.find((item) => item.to === navigationPath)
     ?? items.filter((item) => item.to !== "/workspace" && location.pathname.startsWith(`${item.to}/`)).sort((a, b) => b.to.length - a.to.length)[0];
-  const currentLabel = location.pathname === "/account" ? "إدارة الحساب" : isAttendanceSession ? "جلسة التحضير" : currentItem ? schoolNavigationLabel(currentItem, schoolType) : "مساحة العمل";
+  const currentLabel = location.pathname === "/account"
+    ? "إدارة الحساب"
+    : isClassRegister
+      ? "سجل حضور الفصل"
+      : isAttendanceSession
+        ? "جلسة التحضير"
+        : currentItem ? schoolNavigationLabel(currentItem, schoolType) : "مساحة العمل";
   const isNavigating = navigation.state !== "idle";
 
   return (

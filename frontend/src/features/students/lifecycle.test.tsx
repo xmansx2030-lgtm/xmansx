@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -40,7 +40,7 @@ describe("InactiveStudentsPage", () => {
   });
 
   it("manager runs full purge flow: select all → preview → type-confirm → progress", async () => {
-    let purgeStarted = false;
+    let purgeCompleted = false;
     mockApi({
       "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) },
       "/student-purges/preview/": {
@@ -55,24 +55,24 @@ describe("InactiveStudentsPage", () => {
       },
       "/student-purges/7/": () => ({
         body: {
-          id: 7, status: purgeStarted ? "COMPLETED" : "RUNNING", reason: "GRADUATED",
-          total_students: 2, processed_students: 2, deleted_students: 2,
-          failed_students: 0, db_records_deleted: 4,
+          id: 7, status: purgeCompleted ? "COMPLETED" : "RUNNING", reason: "GRADUATED",
+          total_students: 2, processed_students: purgeCompleted ? 2 : 0,
+          deleted_students: purgeCompleted ? 2 : 0,
+          failed_students: 0, db_records_deleted: purgeCompleted ? 4 : 0,
           storage_objects_deleted: 0, storage_objects_failed: 0,
         },
       }),
-      "/student-purges/": () => {
-        purgeStarted = true;
-        return {
-          status: 202,
-          body: {
-            id: 7, status: "PENDING", reason: "GRADUATED", total_students: 2,
-            processed_students: 0, deleted_students: 0, failed_students: 0,
-            db_records_deleted: 0, storage_objects_deleted: 0, storage_objects_failed: 0,
-          },
-        };
+      "/student-purges/": {
+        status: 202,
+        body: {
+          id: 7, status: "PENDING", reason: "GRADUATED", total_students: 2,
+          processed_students: 0, deleted_students: 0, failed_students: 0,
+          db_records_deleted: 0, storage_objects_deleted: 0, storage_objects_failed: 0,
+        },
       },
-      "/students/inactive/": { body: INACTIVE_PAGE },
+      "/students/inactive/": () => ({
+        body: purgeCompleted ? { ...INACTIVE_PAGE, count: 0, results: [] } : INACTIVE_PAGE,
+      }),
     });
 
     renderApp("/students/inactive");
@@ -95,17 +95,34 @@ describe("InactiveStudentsPage", () => {
     expect(confirmButton).toBeEnabled();
     await user.click(confirmButton);
 
-    // شاشة التقدم ثم الاكتمال (polling)
-    await waitFor(() =>
-      expect(screen.getByTestId("purge-progress")).toHaveTextContent("2 / 2"),
+    expect(await screen.findByTestId("purge-progress")).toHaveTextContent("0 / 2");
+    expect(screen.getByText("خريج أول")).toBeInTheDocument();
+
+    purgeCompleted = true;
+    await act(() =>
+      queryClient.refetchQueries({ predicate: (query) => query.queryKey.includes("purge-job") }),
     );
-    await waitFor(
-      () =>
-        expect(screen.getByTestId("purge-progress")).toHaveTextContent(
-          "اكتمل الحذف النهائي",
-        ),
-      { timeout: 5000 },
-    );
+    expect(await screen.findByText("اكتمل الحذف النهائي")).toBeInTheDocument();
+    expect(await screen.findByText("لا يوجد طلاب مطابقون.")).toBeInTheDocument();
+    expect(screen.queryByText("خريج أول")).not.toBeInTheDocument();
+  });
+
+  it("shows later pages without carrying over selections", async () => {
+    mockApi({
+      "/auth/me/": { body: meWithRoles(["SCHOOL_MANAGER"]) },
+      "/students/inactive/?page=1": {
+        body: { ...INACTIVE_PAGE, count: 26, next: "?page=2", results: [INACTIVE_PAGE.results[0]] },
+      },
+      "/students/inactive/?page=2": {
+        body: { ...INACTIVE_PAGE, count: 26, previous: "?page=1", results: [INACTIVE_PAGE.results[1]] },
+      },
+    });
+    renderApp("/students/inactive");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "تحديد خريج أول ******0001" }));
+    await user.click(screen.getByRole("button", { name: "التالي" }));
+    expect(await screen.findByRole("checkbox", { name: "تحديد خريج ثانٍ ******0002" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "حذف المحددين نهائيًا" })).toBeDisabled();
   });
 
   it("vice principal sees list without purge controls", async () => {
